@@ -132,6 +132,15 @@ void PortalRemoteDesktop::handleSessionStarted(GObject *object, GAsyncResult *re
   }
 #endif
 
+#ifdef HAVE_LIBPORTAL_CLIPBOARD
+  if (xdp_session_is_clipboard_enabled(session)) {
+    m_skipInitialSelection = true;
+    m_sessionStartedMs = g_get_monotonic_time() / 1000;
+    // hand over what the server sent while the session was not up yet
+    PortalClipboard::claimOwnership(m_computer->getClipboardCache(), session);
+  }
+#endif
+
   free(m_sessionRestoreToken);
   m_sessionRestoreToken = xdp_session_get_restore_token(session);
   if (m_sessionRestoreToken) {
@@ -236,6 +245,20 @@ void PortalRemoteDesktop::glibThread(const void *)
 
 void PortalRemoteDesktop::claimClipboard() const
 {
+  // fork: called on the core (input) thread; m_session belongs to the glib
+  // thread (closed and replaced there), so do the claim over there (same idea
+  // as upstream PR #10360).
+  g_idle_add(
+      [](gpointer data) -> gboolean {
+        static_cast<const PortalRemoteDesktop *>(data)->claimClipboardOnGlibThread();
+        return G_SOURCE_REMOVE;
+      },
+      const_cast<PortalRemoteDesktop *>(this)
+  );
+}
+
+void PortalRemoteDesktop::claimClipboardOnGlibThread() const
+{
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
   if (!m_session) {
     LOG_INFO("diag: portal clipboard not claimed: no session yet");
@@ -268,8 +291,15 @@ void PortalRemoteDesktop::handleSelectionOwnerChanged(XdpSession *session, char 
       isOwner ? "this session (SetSelection took effect)" : "another program",
       PortalClipboard::formatMimeTypes(mimeTypes).constData()
   );
-  if (isOwner)
+  if (isOwner) {
+    m_skipInitialSelection = false;
     return;
+  }
+  if (m_skipInitialSelection.exchange(false) &&
+      g_get_monotonic_time() / 1000 - m_sessionStartedMs < kInitialSelectionWindowMs) {
+    LOG_INFO("diag: portal selection that existed before the session started, not sent to the server");
+    return;
+  }
 
   const qint64 maxBytes = static_cast<qint64>(m_computer->maximumClipboardSize()) * 1024;
   if (PortalClipboard::readSelectionIntoCache(m_computer->getClipboardCache(), session, mimeTypes, maxBytes))

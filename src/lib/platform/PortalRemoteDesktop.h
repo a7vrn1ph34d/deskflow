@@ -11,6 +11,7 @@
 #include "platform/EiComputer.h"
 
 #include <glib.h>
+#include <atomic>
 #include <libportal/portal.h>
 
 #include <QByteArray>
@@ -34,6 +35,7 @@ private:
   void handleSessionClosed(XdpSession *session);
   void handleSelectionTransfer(XdpSession *session, const char *mimeType, uint32_t serial) const;
   void handleSelectionOwnerChanged(XdpSession *session, char **mimeTypes, gboolean isOwner) const;
+  void claimClipboardOnGlibThread() const;
   void reconnect(unsigned int timeout = 1000);
 
   static void handleSessionClosedCallback(XdpSession *session, gpointer data)
@@ -65,6 +67,13 @@ private:
   guint m_sessionSignalId = 0;
   guint m_selectionTransferSignalId = 0;
   guint m_selectionOwnerChangedSignalId = 0;
+  // fork: the first SelectionOwnerChanged after Start reports the clipboard
+  // that already existed, not a new copy; it must not overwrite the server's.
+  // Only within a short window: GNOME may not report an empty clipboard, and
+  // then the user's first real copy must still go through.
+  static constexpr int64_t kInitialSelectionWindowMs = 1500;
+  mutable std::atomic<bool> m_skipInitialSelection{false};
+  std::atomic<int64_t> m_sessionStartedMs{0};
 
   /// The number of successful sessions we've had already
   guint m_sessionIteration = 0;

@@ -267,7 +267,14 @@ void PortalClipboard::claimOwnership(EiClipboard *cache, XdpSession *session)
 void PortalClipboard::serveSelectionTransfer(EiClipboard *cache, XdpSession *session, const char *mime, uint32_t serial)
 {
   const auto start = std::chrono::steady_clock::now();
+  bool fdTaken = false;
   auto finish = [&](bool ok, const char *what, qint64 bytes) {
+    if (!ok && !fdTaken) {
+      // mutter ignores SelectionWriteDone(false) on its own and the pasting
+      // program then waits ~15 s (mutter #5199); an fd closed at once ends it.
+      if (const int fd = xdp_session_selection_write(session, serial); fd >= 0)
+        ::close(fd);
+    }
     xdp_session_selection_write_done(session, serial, ok);
     LOG_INFO(
         "diag: portal SelectionTransfer serial %u %s: %s, %lld bytes in %lld ms, SelectionWriteDone(%s)", serial, mime,
@@ -287,6 +294,7 @@ void PortalClipboard::serveSelectionTransfer(EiClipboard *cache, XdpSession *ses
   }
 
   const int fd = xdp_session_selection_write(session, serial);
+  fdTaken = true;
   if (fd < 0) {
     finish(false, "SelectionWrite returned no fd", 0);
     return;
