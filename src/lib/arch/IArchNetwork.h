@@ -248,6 +248,16 @@ public:
   */
   virtual bool setReuseAddrOnSocket(ArchSocket, bool reuse) = 0;
 
+  //! Mark socket traffic as low-latency interactive
+  /*!
+  Asks the network to prioritise this socket's packets: DSCP EF (IP_TOS
+  0xB8, or IPV6_TCLASS for IPv6) and, on macOS, a responsive network
+  service type, which selects the Wi-Fi WMM access category for the host's
+  own uplink. Never throws: every option is tried, and the returned string
+  lists the ones that failed (empty when all succeeded).
+  */
+  virtual std::string setLowLatencyQosOnSocket(ArchSocket) = 0;
+
   //! Create an "any" network address
   virtual ArchNetAddress newAnyAddr(AddressFamily) = 0;
 

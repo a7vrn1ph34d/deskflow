@@ -629,6 +629,13 @@ bool ArchNetworkWinsock::setReuseAddrOnSocket(ArchSocket s, bool reuse)
   return false;
 }
 
+std::string ArchNetworkWinsock::setLowLatencyQosOnSocket(ArchSocket)
+{
+  // Windows ignores IP_TOS from applications; DSCP marking there needs a
+  // QoS policy or the qWAVE API. Not done in this fork (macOS/Linux only).
+  return {};
+}
+
 ArchNetAddress ArchNetworkWinsock::newAnyAddr(AddressFamily family)
 {
   ArchNetAddressImpl *addr = nullptr;

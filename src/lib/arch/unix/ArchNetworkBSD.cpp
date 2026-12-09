@@ -450,6 +450,58 @@ bool ArchNetworkBSD::setReuseAddrOnSocket(ArchSocket s, bool reuse)
   return (oflag != 0);
 }
 
+std::string ArchNetworkBSD::setLowLatencyQosOnSocket(ArchSocket s)
+{
+  if (s == nullptr) {
+    return "no socket";
+  }
+
+  std::string failures;
+  const auto fail = [&failures](const char *option) {
+    if (!failures.empty()) {
+      failures += "; ";
+    }
+    failures += option;
+    failures += ": ";
+    failures += strerror(errno);
+  };
+
+#if defined(__APPLE__) && defined(SO_NET_SERVICE_TYPE)
+  // macOS picks the Wi-Fi WMM access category (and its own send queue) from
+  // the network service type, not from IP_TOS, so this is what speeds up the
+  // host's uplink. "Responsive Multimedia Audio/Video" (RV, Apple's example
+  // is screen sharing) rather than "Interactive Voice" (VO): input sharing is
+  // bursty, not a constant packet rate, and the same stream carries
+  // clipboard transfers, which could overflow the short voice queue and cost
+  // drops plus TCP retransmits. RV maps to AC_VI, still well ahead of best
+  // effort. Set before IP_TOS so the explicit DSCP below is what goes out.
+  int serviceType = NET_SERVICE_TYPE_RV;
+  if (setsockopt(s->m_fd, SOL_SOCKET, SO_NET_SERVICE_TYPE, &serviceType, sizeof(serviceType)) == -1) {
+    fail("SO_NET_SERVICE_TYPE");
+  }
+#endif
+
+  // DSCP EF (46) in the top six bits of the TOS / traffic class byte
+  const int tos = 0xB8;
+  struct sockaddr_storage local = {};
+  auto len = static_cast<socklen_t>(sizeof(local));
+  int family = AF_INET;
+  if (getsockname(s->m_fd, reinterpret_cast<struct sockaddr *>(&local), &len) == 0) {
+    family = local.ss_family;
+  }
+  if (family == AF_INET6) {
+    if (setsockopt(s->m_fd, IPPROTO_IPV6, IPV6_TCLASS, &tos, sizeof(tos)) == -1) {
+      fail("IPV6_TCLASS");
+    }
+  } else {
+    if (setsockopt(s->m_fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos)) == -1) {
+      fail("IP_TOS");
+    }
+  }
+
+  return failures;
+}
+
 ArchNetAddress ArchNetworkBSD::newAnyAddr(AddressFamily family)
 {
   using enum AddressFamily;

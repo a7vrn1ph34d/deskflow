@@ -296,6 +296,14 @@ void TCPSocket::init()
     }
     throw SocketCreateException(e.what());
   }
+
+  // ask for low-latency priority (DSCP EF, Wi-Fi voice/video queue);
+  // failing is harmless, the connection just stays best effort
+  if (const auto failures = ARCH->setLowLatencyQosOnSocket(m_socket); failures.empty()) {
+    LOG_DEBUG("socket marked low latency (DSCP EF)");
+  } else {
+    LOG_WARN("could not mark socket low latency: %s", failures.c_str());
+  }
 }
 
 TCPSocket::JobResult TCPSocket::doRead()

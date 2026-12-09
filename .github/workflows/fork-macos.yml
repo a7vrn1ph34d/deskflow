@@ -1,0 +1,105 @@
+name: "Fork release (macOS arm64)"
+
+# Fork-only workflow (not upstream). Builds the macOS arm64 app on GitHub's
+# runners from the qos-dscp branch and attaches the DMG to a pre-release.
+#
+# Same steps as upstream's continuous-integration.yml for "macos-arm64"
+# (its install-dependencies and get-version actions, same Qt and CMake
+# flags), minus code signing and notarisation: there is no Developer ID
+# here, so macdeployqt signs ad hoc ("-"). macOS then treats every build as
+# a new app and asks for Accessibility / Input Monitoring again.
+#
+# Kept in its own file so rebasing onto upstream never conflicts here. The
+# release tag has no "v" prefix on purpose: upstream's CI runs on "v*" tags.
+
+on:
+  push:
+    branches: [qos-dscp]
+    paths-ignore: ["**.md", "doc/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Bump for every build meant to be installed; a published tag is never rebuilt.
+  FORK_RELEASE: "1.27.0-qos.1"
+
+jobs:
+  macos-arm64:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Fancy Checkout
+        uses: sithlord48/fancy-checkout@v2
+
+      - name: Skip if this release already exists
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "fork-$FORK_RELEASE" >/dev/null 2>&1; then
+            echo "fork-$FORK_RELEASE already released; bump FORK_RELEASE to build again."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install dependencies
+        if: steps.check.outputs.build == 'true'
+        uses: ./.github/actions/install-dependencies
+        with:
+          qt-version: 6.11.3
+
+      - name: Get version
+        if: steps.check.outputs.build == 'true'
+        uses: ./.github/actions/get-version
+
+      - name: Configure
+        if: steps.check.outputs.build == 'true'
+        run: >
+          cmake -Bbuild -DCMAKE_BUILD_TYPE=Release -DSKIP_BUILD_TESTS=ON
+          -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14
+          -DPACKAGE_VERSION_LABEL="$FORK_RELEASE"
+
+      - name: Build and package
+        if: steps.check.outputs.build == 'true'
+        run: |
+          cmake --build build --config Release -j8
+          # upstream retries: hdiutil is flaky on the runners
+          for i in 1 2 3 4 5; do
+            if cmake --build build --config Release -j8 --target package; then exit 0; fi
+            echo "Package attempt $i failed"; sleep 1
+          done
+          exit 1
+
+      - name: Check the build has the QoS change
+        if: steps.check.outputs.build == 'true'
+        run: |
+          set -euo pipefail
+          ls build/deskflow[-_]*.dmg
+          CORE=$(find build -path '*Deskflow.app/Contents/MacOS/deskflow-core' | head -1)
+          strings "$CORE" | grep -q "could not mark socket low latency"
+          codesign --verify --deep --strict "$(dirname "$(dirname "$(dirname "$CORE")")")"
+
+      - name: Upload workflow artifact
+        if: steps.check.outputs.build == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: deskflow-${{ env.FORK_RELEASE }}-macos-arm64
+          path: build/deskflow[-_]*.dmg
+
+      - name: Create the pre-release
+        if: steps.check.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shasum -a 256 build/deskflow[-_]*.dmg > build/sums.txt
+          gh release create "fork-$FORK_RELEASE" build/deskflow[-_]*.dmg build/sums.txt \
+            --prerelease --target "$GITHUB_SHA" --title "fork-$FORK_RELEASE" \
+            --notes-file .github/fork-release-notes.md
