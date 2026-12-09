@@ -9,14 +9,16 @@
 #include "base/Log.h"
 #include "platform/EiClipboard.h"
 
+#include <cerrno>
+#include <chrono>
 #include <cstring>
+#include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
 
 #include <QBuffer>
 #include <QByteArrayList>
 #include <QDataStream>
-#include <QFile>
 #include <QImage>
 #include <QList>
 #include <QPair>
@@ -158,34 +160,79 @@ QByteArray PortalClipboard::bytesForMime(EiClipboard *cache, const char *mime)
   return direct;
 }
 
+// fork: raw non-blocking fd I/O with one overall deadline. The upstream version
+// wrapped the pipe in a buffered QFile (reads could block past poll(), writes
+// were only flushed after SelectionWriteDone) and treated a timeout as the end
+// of the data, so a slow source produced truncated text or an undecodable image.
+static bool setNonBlocking(int fd)
+{
+  const int flags = fcntl(fd, F_GETFL);
+  return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
+static qint64 msSince(const std::chrono::steady_clock::time_point &start)
+{
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+}
+
 QByteArray PortalClipboard::readSelectionBytes(XdpSession *session, const char *mime, qint64 maxBytes)
 {
+  const auto start = std::chrono::steady_clock::now();
   const int fd = xdp_session_selection_read(session, mime);
   if (fd < 0) {
-    LOG_ERR("failed to read clipboard selection: invalid fd");
+    LOG_INFO("diag: portal SelectionRead %s failed (no fd, see libportal warning)", mime);
     return {};
   }
-
-  QFile pipe;
-  if (!pipe.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
-    LOG_WARN("failed to wrap clipboard pipe");
-    ::close(fd);
-    return {};
-  }
+  setNonBlocking(fd);
 
   QByteArray contents;
-  contents.reserve(std::min<qint64>(maxBytes, kChunkBytes));
-  while (contents.size() < maxBytes) {
+  char buf[kChunkBytes];
+  bool complete = false;
+  const char *failure = nullptr;
+  while (true) {
+    const qint64 left = kReadTimeoutMs - msSince(start);
+    if (left <= 0) {
+      failure = "timed out";
+      break;
+    }
     pollfd pfd{fd, POLLIN, 0};
-    if (poll(&pfd, 1, kReadTimeoutMs) <= 0)
+    const int ready = poll(&pfd, 1, static_cast<int>(left));
+    if (ready < 0 && errno == EINTR)
+      continue;
+    if (ready <= 0) {
+      failure = ready == 0 ? "timed out" : "poll failed";
       break;
-
-    const auto chunk = pipe.read(std::min<qint64>(kChunkBytes, maxBytes - contents.size()));
-    if (chunk.isEmpty())
+    }
+    const ssize_t n = ::read(fd, buf, sizeof(buf));
+    if (n == 0) {
+      complete = true;
       break;
-
-    contents.append(chunk);
+    }
+    if (n < 0) {
+      if (errno == EINTR || errno == EAGAIN)
+        continue;
+      failure = "read failed";
+      break;
+    }
+    if (contents.size() + n > maxBytes) {
+      failure = "larger than the clipboard size limit";
+      break;
+    }
+    contents.append(buf, n);
   }
+  ::close(fd);
+
+  if (!complete) {
+    LOG_INFO(
+        "diag: portal SelectionRead %s %s after %lld bytes, %lld ms; discarded", mime, failure,
+        static_cast<long long>(contents.size()), static_cast<long long>(msSince(start))
+    );
+    return {};
+  }
+  LOG_INFO(
+      "diag: portal SelectionRead %s ok, %lld bytes in %lld ms", mime, static_cast<long long>(contents.size()),
+      static_cast<long long>(msSince(start))
+  );
   return contents;
 }
 
@@ -211,64 +258,71 @@ void PortalClipboard::claimOwnership(EiClipboard *cache, XdpSession *session)
   }
   mimeTypes.append(nullptr);
 
-  LOG_DEBUG("claiming clipboard, mimes: %s", formatMimeTypes(mimeTypes.data()).constData());
+  // libportal sends SetSelection without waiting for the reply; whether it took
+  // effect shows up as SelectionOwnerChanged with session_is_owner=true.
+  LOG_INFO("diag: portal SetSelection sent, mimes: %s", formatMimeTypes(mimeTypes.data()).constData());
   xdp_session_set_selection(session, mimeTypes.data());
 }
 
 void PortalClipboard::serveSelectionTransfer(EiClipboard *cache, XdpSession *session, const char *mime, uint32_t serial)
 {
-  LOG_DEBUG("clipboard selection transfer requested, mime: %s, serial: %u", mime, serial);
+  const auto start = std::chrono::steady_clock::now();
+  auto finish = [&](bool ok, const char *what, qint64 bytes) {
+    xdp_session_selection_write_done(session, serial, ok);
+    LOG_INFO(
+        "diag: portal SelectionTransfer serial %u %s: %s, %lld bytes in %lld ms, SelectionWriteDone(%s)", serial, mime,
+        what, static_cast<long long>(bytes), static_cast<long long>(msSince(start)), ok ? "true" : "false"
+    );
+  };
 
   if (!findSupportedMime(mime) || !cache) {
-    LOG_DEBUG("rejecting clipboard selection, unsupported mime: %s", mime);
-    xdp_session_selection_write_done(session, serial, false);
+    finish(false, "unsupported mime", 0);
     return;
   }
 
   const auto data = bytesForMime(cache, mime);
   if (data.isEmpty()) {
-    LOG_DEBUG("clipboard has no data for mime: %s", mime);
-    xdp_session_selection_write_done(session, serial, false);
+    finish(false, "no data for this mime", 0);
     return;
   }
 
   const int fd = xdp_session_selection_write(session, serial);
   if (fd < 0) {
-    LOG_WARN("failed to open clipboard selection write fd");
-    xdp_session_selection_write_done(session, serial, false);
+    finish(false, "SelectionWrite returned no fd", 0);
     return;
   }
-
-  QFile pipe;
-  if (!pipe.open(fd, QIODevice::WriteOnly, QFileDevice::AutoCloseHandle)) {
-    LOG_WARN("failed to wrap clipboard pipe");
-    ::close(fd);
-    xdp_session_selection_write_done(session, serial, false);
-    return;
-  }
+  setNonBlocking(fd);
 
   const char *buf = data.constData();
-  qint64 total = data.size();
+  const qint64 total = data.size();
   qint64 written = 0;
+  const char *failure = nullptr;
   while (written < total) {
-    pollfd pfd{fd, POLLOUT, 0};
-    if (poll(&pfd, 1, kWriteTimeoutMs) <= 0) {
-      LOG_ERR("timed out writing clipboard selection");
-      xdp_session_selection_write_done(session, serial, false);
-      return;
+    const qint64 left = kWriteTimeoutMs - msSince(start);
+    if (left <= 0) {
+      failure = "timed out";
+      break;
     }
-
-    qint64 n = pipe.write(buf + written, total - written);
-    if (n <= 0) {
-      LOG_ERR("clipboard pipe write returned %lld", static_cast<long long>(n));
-      xdp_session_selection_write_done(session, serial, false);
-      return;
+    pollfd pfd{fd, POLLOUT, 0};
+    const int ready = poll(&pfd, 1, static_cast<int>(left));
+    if (ready < 0 && errno == EINTR)
+      continue;
+    if (ready <= 0) {
+      failure = ready == 0 ? "timed out" : "poll failed";
+      break;
+    }
+    const ssize_t n = ::write(fd, buf + written, static_cast<size_t>(total - written));
+    if (n < 0) {
+      if (errno == EINTR || errno == EAGAIN)
+        continue;
+      failure = "write failed";
+      break;
     }
     written += n;
   }
-
-  xdp_session_selection_write_done(session, serial, true);
-  LOG_DEBUG("clipboard selection transfer complete, bytes: %lld", static_cast<long long>(written));
+  // close before WriteDone so the reader sees EOF together with the result
+  ::close(fd);
+  finish(failure == nullptr, failure ? failure : "written", written);
 }
 
 bool PortalClipboard::readSelectionIntoCache(

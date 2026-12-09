@@ -99,6 +99,10 @@ void PortalRemoteDesktop::handleSessionStarted(GObject *object, GAsyncResult *re
   }
 
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
+  LOG_INFO(
+      "diag: portal remote desktop started, clipboard enabled: %s, restore token was %s",
+      xdp_session_is_clipboard_enabled(session) ? "yes" : "no", m_sessionRestoreToken ? "used" : "absent"
+  );
   if (!xdp_session_is_clipboard_enabled(session)) {
     if (Settings::value(Settings::Client::XdpClipboardRetried).toBool()) {
       // some backends never report clipboard enabled even when granted; don't loop forever
@@ -177,7 +181,10 @@ void PortalRemoteDesktop::handleInitSession(GObject *object, GAsyncResult *res)
   m_sessionSignalId = g_signal_connect(G_OBJECT(session), "closed", G_CALLBACK(handleSessionClosedCallback), this);
 
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
+  // RequestClipboard must precede Start; libportal does not report its result,
+  // the session tells after Start (logged in handleSessionStarted).
   xdp_session_request_clipboard(session);
+  LOG_INFO("diag: portal RequestClipboard sent before Start");
   m_selectionTransferSignalId =
       g_signal_connect(G_OBJECT(session), "selection-transfer", G_CALLBACK(selectionTransferCallback), this);
   m_selectionOwnerChangedSignalId =
@@ -231,11 +238,11 @@ void PortalRemoteDesktop::claimClipboard() const
 {
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
   if (!m_session) {
-    LOG_DEBUG("portal remote desktop clipboard claim deferred, no session yet");
+    LOG_INFO("diag: portal clipboard not claimed: no session yet");
     return;
   }
   if (!xdp_session_is_clipboard_enabled(m_session)) {
-    LOG_DEBUG("portal remote desktop clipboard not enabled on session, cannot claim");
+    LOG_INFO("diag: portal clipboard not claimed: clipboard not enabled on the session");
     return;
   }
   PortalClipboard::claimOwnership(m_computer->getClipboardCache(), m_session);
@@ -256,10 +263,13 @@ void PortalRemoteDesktop::handleSelectionTransfer(XdpSession *session, const cha
 void PortalRemoteDesktop::handleSelectionOwnerChanged(XdpSession *session, char **mimeTypes, gboolean isOwner) const
 {
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
-  if (isOwner) {
-    LOG_DEBUG("portal remote desktop selection owner changed, we own it, ignoring");
+  LOG_INFO(
+      "diag: portal SelectionOwnerChanged received, owner: %s, mimes: %s",
+      isOwner ? "this session (SetSelection took effect)" : "another program",
+      PortalClipboard::formatMimeTypes(mimeTypes).constData()
+  );
+  if (isOwner)
     return;
-  }
 
   const qint64 maxBytes = static_cast<qint64>(m_computer->maximumClipboardSize()) * 1024;
   if (PortalClipboard::readSelectionIntoCache(m_computer->getClipboardCache(), session, mimeTypes, maxBytes))

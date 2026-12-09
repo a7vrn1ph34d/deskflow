@@ -36,7 +36,9 @@ public:
       {"text/plain", IClipboard::Format::Text},
   };
 
-  static constexpr int kReadTimeoutMs = 200;
+  // fork: overall deadlines for one pipe transfer (not per chunk); runs on the
+  // portal glib thread, never on the thread that forwards keys and mouse.
+  static constexpr int kReadTimeoutMs = 2000;
   static constexpr int kWriteTimeoutMs = 2000;
   static constexpr qint64 kChunkBytes = 64 * 1024;
 

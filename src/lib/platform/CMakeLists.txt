@@ -20,6 +20,12 @@ if(UNIX AND NOT APPLE)
   check_symbol_exists(xdp_session_request_clipboard "libportal/portal-helpers.h;libportal/clipboard.h" HAVE_LP_CLIPBOARD)
   check_symbol_exists(xdp_global_shortcut_new "libportal/globalshortcuts.h" HAVE_LP_SHORTCUTS)
   cmake_pop_check_state()
+  # fork: without the clipboard API (libportal < 0.10, e.g. Ubuntu 26.04 ships
+  # 0.9.1) the Wayland client silently has no system clipboard at all. Build
+  # libportal 0.10 statically and point PKG_CONFIG_PATH at it (see docs).
+  if(NOT HAVE_LP_CLIPBOARD)
+    message(WARNING "libportal ${LIBPORTAL_VERSION} has no clipboard API: Wayland clipboard sharing will not work")
+  endif()
 endif()
 
 if(WIN32)
