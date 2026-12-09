@@ -185,6 +185,12 @@ private:
 
   // Quartz event tap support
   static CGEventRef handleCGInputEvent(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon);
+  // fork: second tap at the session level, after programs that post input
+  // there (Logi Options+ turns mouse buttons into shortcuts this way). While
+  // the cursor is on a client, such input goes to the client, not to macOS.
+  static CGEventRef handleCGSessionEvent(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon);
+  void onSyntheticKey(CGEventRef event);
+  void sendModifierFlags(CGEventFlags flags);
   static CGEventRef
   handleCGInputEventSecondary(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon);
 
@@ -357,6 +363,8 @@ private:
   // Quartz input event support
   CFMachPortRef m_eventTapPort;
   CFRunLoopSourceRef m_eventTapRLSR;
+  CFMachPortRef m_sessionTapPort = nullptr;     // fork
+  CFRunLoopSourceRef m_sessionTapRLSR = nullptr; // fork
   std::thread m_eventTapThread;
   CFRunLoopRef m_eventTapRunLoop = nullptr;
 

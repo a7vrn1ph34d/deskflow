@@ -41,6 +41,7 @@
 #include <chrono>
 #include <cmath>
 #include <dlfcn.h>
+#include <unistd.h>
 #include <AvailabilityMacros.h>
 #include <IOKit/hidsystem/event_status_driver.h>
 #include <dispatch/dispatch.h>
@@ -719,6 +720,16 @@ void OSXComputer::enable()
         kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, kCGEventMaskForAllEvents, handleCGInputEvent,
         this
     );
+    // fork: see handleCGSessionEvent
+    m_sessionTapPort = CGEventTapCreate(
+        kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, kCGEventMaskForAllEvents,
+        handleCGSessionEvent, this
+    );
+    if (m_sessionTapPort) {
+      m_sessionTapRLSR = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, m_sessionTapPort, 0);
+    } else {
+      LOG_WARN("failed to create the session event tap: programs that post input (Logi Options+) act on this computer");
+    }
   } else {
     // FIXME -- prevent system from entering power save mode
 
@@ -746,8 +757,14 @@ void OSXComputer::enable()
       m_eventTapThread = std::thread([this, sem]() {
         m_eventTapRunLoop = CFRunLoopGetCurrent();
         CFRunLoopAddSource(m_eventTapRunLoop, m_eventTapRLSR, kCFRunLoopDefaultMode);
+        if (m_sessionTapRLSR) {
+          CFRunLoopAddSource(m_eventTapRunLoop, m_sessionTapRLSR, kCFRunLoopDefaultMode);
+        }
         dispatch_semaphore_signal(sem);
         CFRunLoopRun();
+        if (m_sessionTapRLSR) {
+          CFRunLoopRemoveSource(CFRunLoopGetCurrent(), m_sessionTapRLSR, kCFRunLoopDefaultMode);
+        }
         CFRunLoopRemoveSource(CFRunLoopGetCurrent(), m_eventTapRLSR, kCFRunLoopDefaultMode);
         m_eventTapRunLoop = nullptr;
       });
@@ -777,6 +794,18 @@ void OSXComputer::disable()
   if (m_eventTapRLSR) {
     CFRelease(m_eventTapRLSR);
     m_eventTapRLSR = nullptr;
+  }
+
+  // fork
+  if (m_sessionTapRLSR) {
+    CFRelease(m_sessionTapRLSR);
+    m_sessionTapRLSR = nullptr;
+  }
+  if (m_sessionTapPort) {
+    CGEventTapEnable(m_sessionTapPort, false);
+    CFMachPortInvalidate(m_sessionTapPort);
+    CFRelease(m_sessionTapPort);
+    m_sessionTapPort = nullptr;
   }
 
   if (m_eventTapPort) {
@@ -2144,6 +2173,107 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
     return event;
   } else {
     return nullptr;
+  }
+}
+
+CGEventRef OSXComputer::handleCGSessionEvent(CGEventTapProxy, CGEventType type, CGEventRef event, void *refcon)
+{
+  // fork. Input from the hardware reaches this tap only while the cursor is
+  // on this computer: off-computer handleCGInputEvent consumes it at the HID
+  // level. So off-computer everything seen here was posted by a program
+  // (Logi Options+ posts the shortcuts it maps mouse buttons to at the
+  // session level). Forward it to the client and keep it from macOS.
+  auto *computer = static_cast<OSXComputer *>(refcon);
+  if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+    if (computer->m_sessionTapPort) {
+      CGEventTapEnable(computer->m_sessionTapPort, true);
+      LOG_INFO("session event tap was disabled, re-enabling");
+    }
+    return event;
+  }
+  if (computer->m_isOnComputer || !computer->m_isPrimary) {
+    return event;
+  }
+  static const int64_t s_ownPid = getpid();
+  if (CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID) == s_ownPid) {
+    return event;
+  }
+  switch (type) {
+  case kCGEventKeyDown:
+  case kCGEventKeyUp:
+    computer->onSyntheticKey(event);
+    break;
+  case kCGEventFlagsChanged:
+    computer->onKey(event);
+    break;
+  case kCGEventLeftMouseDown:
+  case kCGEventRightMouseDown:
+  case kCGEventOtherMouseDown:
+    computer->onMouseButton(true, CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber) + 1);
+    break;
+  case kCGEventLeftMouseUp:
+  case kCGEventRightMouseUp:
+  case kCGEventOtherMouseUp:
+    computer->onMouseButton(false, CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber) + 1);
+    break;
+  case kCGEventScrollWheel:
+    computer->onScrollEvent(event);
+    break;
+  default:
+    if (type == NX_SYSDEFINED && isMediaKeyEvent(event)) {
+      computer->onMediaKey(event); // brightness and volume
+    }
+    break;
+  }
+  if (type == kCGEventKeyDown || type == kCGEventOtherMouseDown || type == NX_SYSDEFINED) {
+    LOG_INFO(
+        "diag: posted input (type %d, key %lld, flags 0x%llx) from pid %lld went to the client", (int)type,
+        (long long)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode),
+        (unsigned long long)CGEventGetFlags(event),
+        (long long)CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID)
+    );
+  }
+  return nullptr;
+}
+
+void OSXComputer::sendModifierFlags(CGEventFlags flags)
+{
+  // fork: make the client's modifiers match flags (through the normal
+  // modifier tracking, as if the modifier keys changed)
+  CGEventRef e = CGEventCreate(nullptr);
+  CGEventSetType(e, kCGEventFlagsChanged);
+  CGEventSetFlags(e, flags);
+  onKey(e);
+  CFRelease(e);
+}
+
+void OSXComputer::onSyntheticKey(CGEventRef event)
+{
+  // fork: a posted shortcut carries its modifiers only as flags on the key
+  // event (no modifier key events), so press them first and restore the
+  // physically held ones after the key goes up.
+  static const CGEventFlags s_mods =
+      kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
+  const CGEventFlags flags = CGEventGetFlags(event) & s_mods;
+  const CGEventFlags held = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & s_mods;
+  const bool down = CGEventGetType(event) == kCGEventKeyDown;
+  const auto keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+
+  // Command+Left/Right (Options+ back/forward) -> mouse buttons 4/5, which
+  // mean back/forward on Linux (Ctrl+Left/Right there moves by word)
+  static const int64_t s_kVK_LeftArrow = 0x7B;
+  static const int64_t s_kVK_RightArrow = 0x7C;
+  if (flags == kCGEventFlagMaskCommand && (keycode == s_kVK_LeftArrow || keycode == s_kVK_RightArrow)) {
+    onMouseButton(down, keycode == s_kVK_LeftArrow ? 4 : 5);
+    return;
+  }
+
+  if (down && flags != held) {
+    sendModifierFlags(flags);
+  }
+  onKey(event);
+  if (!down && flags != held) {
+    sendModifierFlags(held);
   }
 }
 
