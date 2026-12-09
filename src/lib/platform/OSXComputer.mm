@@ -1049,6 +1049,38 @@ bool OSXComputer::onMouseButton(bool pressed, uint16_t macButton)
   return true;
 }
 
+bool OSXComputer::onScrollEvent(CGEventRef event)
+{
+  // fork: trackpads, the Magic Mouse and Logi Options+ "smooth scrolling" send
+  // continuous (pixel-precise) scroll events. Their integer line delta is 0 for
+  // most events and 1 now and then, which upstream turned into whole 120-unit
+  // notches, so two-finger scrolling on the client was jerky or did nothing.
+  // For continuous events use the fractional line delta instead (16.16 fixed
+  // point, already accelerated by macOS, momentum phase included) and send it in
+  // v120 units, carrying the rounding remainder over to the next event.
+  // Discrete wheel events keep the upstream behaviour.
+  if (CGEventGetIntegerValueField(event, kCGScrollWheelEventIsContinuous) == 0) {
+    m_scrollRemX = m_scrollRemY = 0.0;
+    return onMouseWheel(
+        mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2)),
+        mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1))
+    );
+  }
+  // One client wheel notch (120) per s_linesPerNotch macOS scroll lines; tune
+  // the overall speed on the client with yScrollScale / xScrollScale.
+  static const double s_linesPerNotch = 3.0;
+  m_scrollRemX += CGEventGetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis2) * 120.0 / s_linesPerNotch;
+  m_scrollRemY += CGEventGetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis1) * 120.0 / s_linesPerNotch;
+  const auto x = static_cast<int32_t>(m_scrollRemX);
+  const auto y = static_cast<int32_t>(m_scrollRemY);
+  m_scrollRemX -= x;
+  m_scrollRemY -= y;
+  if (x == 0 && y == 0) {
+    return true;
+  }
+  return onMouseWheel(x, y);
+}
+
 bool OSXComputer::onMouseWheel(int32_t xDelta, int32_t yDelta) const
 {
   LOG_VERBOSE("event: button wheel delta=%+d,%+d", xDelta, yDelta);
@@ -1700,10 +1732,7 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
     computer->onMouseMove(event);
     break;
   case kCGEventScrollWheel:
-    computer->onMouseWheel(
-        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2)),
-        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1))
-    );
+    computer->onScrollEvent(event);
     break;
   case kCGEventKeyDown:
   case kCGEventKeyUp:

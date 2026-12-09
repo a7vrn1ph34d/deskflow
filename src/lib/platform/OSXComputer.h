@@ -119,6 +119,8 @@ private:
   // of the button pressed using the mac button mapping.
   bool onMouseButton(bool pressed, uint16_t macButton);
   bool onMouseWheel(int32_t xDelta, int32_t yDelta) const;
+  // fork: continuous (trackpad) scroll in v120 units, see the .mm
+  bool onScrollEvent(CGEventRef event);
 
   void constructMouseButtonEventMap();
 
@@ -223,6 +225,10 @@ private:
 
   // true if mouse has entered the screen
   bool m_isOnComputer;
+
+  // fork: sub-notch remainder of continuous scrolling (v120 units)
+  double m_scrollRemX = 0.0;
+  double m_scrollRemY = 0.0;
 
   // the display
   CGDirectDisplayID m_displayID;

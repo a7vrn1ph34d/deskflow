@@ -28,7 +28,7 @@ concurrency:
 
 env:
   # Bump for every build meant to be installed; a published tag is never rebuilt.
-  FORK_RELEASE: "1.27.0-qos.2"
+  FORK_RELEASE: "1.27.0-qos.3"
 
 jobs:
   macos-arm64:
