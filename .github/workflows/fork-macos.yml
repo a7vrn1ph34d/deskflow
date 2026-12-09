@@ -84,7 +84,8 @@ jobs:
           set -euo pipefail
           ls build/deskflow[-_]*.dmg
           CORE=$(find build -path '*Deskflow.app/Contents/MacOS/deskflow-core' | head -1)
-          strings "$CORE" | grep -q "could not mark socket low latency"
+          # grep the binary directly: "strings | grep -q" dies of SIGPIPE under pipefail
+          grep -aq "could not mark socket low latency" "$CORE"
           codesign --verify --deep --strict "$(dirname "$(dirname "$(dirname "$CORE")")")"
 
       - name: Upload workflow artifact
