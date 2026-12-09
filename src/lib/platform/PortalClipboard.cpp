@@ -100,60 +100,62 @@ QByteArray PortalClipboard::bmpToDib(const QByteArray &bmp)
   return bmp.mid(kBmpFileHeaderSize);
 }
 
-QByteArray PortalClipboard::encodeFormat(IClipboard::Format format, const QByteArray &data)
+namespace {
+
+QByteArray convertImage(const QByteArray &bytes, const char *fromFormat, const char *toFormat)
 {
-  if (data.isEmpty())
+  QImage image;
+  if (!image.loadFromData(bytes, fromFormat)) {
+    LOG_WARN("failed to decode clipboard %s image", fromFormat);
     return {};
-
-  if (format == IClipboard::Format::Bitmap) {
-    const auto bmpFile = dibToBmp(data);
-    if (bmpFile.isEmpty()) {
-      LOG_WARN("clipboard bitmap data is malformed");
-      return {};
-    }
-
-    QImage image;
-    if (!image.loadFromData(bmpFile, "BMP")) {
-      LOG_WARN("failed to decode clipboard bitmap");
-      return {};
-    }
-
-    QByteArray png;
-    QBuffer buf(&png);
-    buf.open(QIODevice::WriteOnly);
-    if (!image.save(&buf, "PNG")) {
-      LOG_WARN("failed to encode clipboard image as png");
-      return {};
-    }
-
-    return png;
   }
-  return data;
+  QByteArray out;
+  QBuffer buf(&out);
+  buf.open(QIODevice::WriteOnly);
+  if (!image.save(&buf, toFormat)) {
+    LOG_WARN("failed to encode clipboard image as %s", toFormat);
+    return {};
+  }
+  return out;
 }
 
-QByteArray PortalClipboard::decodeFormat(IClipboard::Format format, const QByteArray &bytes)
+} // namespace
+
+QByteArray PortalClipboard::bytesForMime(EiClipboard *cache, const char *mime)
 {
-  if (bytes.isEmpty())
+  using F = IClipboard::Format;
+  const auto *requested = findSupportedMime(mime);
+  if (!requested || !cache)
     return {};
 
-  if (format == IClipboard::Format::Bitmap) {
-    QImage image;
-    if (!image.loadFromData(bytes, "PNG")) {
-      LOG_WARN("failed to decode clipboard png");
-      return {};
-    }
+  cache->open(0);
+  const auto get = [&](F f) { return cache->has(f) ? QByteArray::fromStdString(cache->get(f)) : QByteArray(); };
+  const auto png = get(F::PNG);
+  const auto jpeg = get(F::JPEG);
+  const auto bitmap = get(F::Bitmap);
+  const auto direct = (requested->format == F::PNG || requested->format == F::JPEG) ? QByteArray()
+                                                                                   : get(requested->format);
+  cache->close();
 
-    QByteArray bmp;
-    QBuffer buf(&bmp);
-    buf.open(QIODevice::WriteOnly);
-    if (!image.save(&buf, "BMP")) {
-      LOG_WARN("failed to encode clipboard image as bmp");
-      return {};
-    }
-
-    return bmpToDib(bmp);
+  if (requested->format == F::PNG) {
+    if (!png.isEmpty())
+      return png;
+    if (!jpeg.isEmpty())
+      return convertImage(jpeg, "JPEG", "PNG");
+    if (!bitmap.isEmpty())
+      return convertImage(dibToBmp(bitmap), "BMP", "PNG");
+    return {};
   }
-  return bytes;
+  if (requested->format == F::JPEG) {
+    if (!jpeg.isEmpty())
+      return jpeg;
+    if (!png.isEmpty())
+      return convertImage(png, "PNG", "JPEG");
+    if (!bitmap.isEmpty())
+      return convertImage(dibToBmp(bitmap), "BMP", "JPEG");
+    return {};
+  }
+  return direct;
 }
 
 QByteArray PortalClipboard::readSelectionBytes(XdpSession *session, const char *mime, qint64 maxBytes)
@@ -192,10 +194,13 @@ void PortalClipboard::claimOwnership(EiClipboard *cache, XdpSession *session)
   if (!cache || !session)
     return;
 
+  using F = IClipboard::Format;
   cache->open(0);
+  const bool anyImage = cache->has(F::PNG) || cache->has(F::JPEG) || cache->has(F::Bitmap);
   QVarLengthArray<const char *, std::size(kSupportedMimes) + 1> mimeTypes;
   for (const auto &entry : kSupportedMimes) {
-    if (cache->has(entry.format))
+    const bool isImage = entry.format == F::PNG || entry.format == F::JPEG;
+    if (isImage ? anyImage : cache->has(entry.format))
       mimeTypes.append(entry.mime);
   }
   cache->close();
@@ -214,21 +219,13 @@ void PortalClipboard::serveSelectionTransfer(EiClipboard *cache, XdpSession *ses
 {
   LOG_DEBUG("clipboard selection transfer requested, mime: %s, serial: %u", mime, serial);
 
-  const auto *requested = findSupportedMime(mime);
-  if (!requested || !cache) {
+  if (!findSupportedMime(mime) || !cache) {
     LOG_DEBUG("rejecting clipboard selection, unsupported mime: %s", mime);
     xdp_session_selection_write_done(session, serial, false);
     return;
   }
 
-  cache->open(0);
-  QByteArray raw;
-  const bool hasFormat = cache->has(requested->format);
-  if (hasFormat)
-    raw = QByteArray::fromStdString(cache->get(requested->format));
-  cache->close();
-
-  const auto data = encodeFormat(requested->format, raw);
+  const auto data = bytesForMime(cache, mime);
   if (data.isEmpty()) {
     LOG_DEBUG("clipboard has no data for mime: %s", mime);
     xdp_session_selection_write_done(session, serial, false);
@@ -286,10 +283,13 @@ bool PortalClipboard::readSelectionIntoCache(
     return false;
   }
 
+  using F = IClipboard::Format;
   QList<QPair<IClipboard::Format, QByteArray>> reads;
   QSet<IClipboard::Format> seen;
+  bool haveImage = false;
   for (const auto &entry : kSupportedMimes) {
-    if (seen.contains(entry.format))
+    const bool isImage = entry.format == F::PNG || entry.format == F::JPEG;
+    if (seen.contains(entry.format) || (isImage && haveImage))
       continue;
     if (!g_strv_contains(mimeTypes, entry.mime))
       continue;
@@ -300,18 +300,17 @@ bool PortalClipboard::readSelectionIntoCache(
       continue;
     }
 
-    if (entry.format != IClipboard::Format::Bitmap) {
+    // fork (clipboard v2): images are kept as copied (no BMP round trip)
+    if (!isImage) {
       while (bytes.endsWith('\0'))
         bytes.chop(1);
-      bytes.replace("\r\n", "\n");
+      if (entry.format == F::Text)
+        bytes.replace("\r\n", "\n");
     }
 
-    auto data = decodeFormat(entry.format, bytes);
-    if (data.isEmpty())
-      continue;
-
-    reads.append({entry.format, std::move(data)});
+    reads.append({entry.format, std::move(bytes)});
     seen.insert(entry.format);
+    haveImage = haveImage || isImage;
   }
 
   if (reads.isEmpty()) {

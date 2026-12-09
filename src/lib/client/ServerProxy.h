@@ -9,9 +9,11 @@
 #pragma once
 
 #include <chrono>
+#include <memory>
 
 #include "common/Enums.h"
 #include "deskflow/ClipboardChunk.h"
+#include "deskflow/ClipboardSync.h"
 #include "deskflow/ClipboardTypes.h"
 #include "deskflow/KeyTypes.h"
 
@@ -52,6 +54,14 @@ public:
   void onInfoChanged();
   bool onGrabClipboard(ClipboardID);
   void onClipboardChanged(ClipboardID, const IClipboard *);
+
+  //! fork (clipboard v2): send a clipboard item in the background
+  void sendClipboardItem(ClipboardItemPtr item, size_t maxBytes);
+  //! fork (clipboard v2): true once the server agreed on v2
+  bool isClipboardV2() const
+  {
+    return m_clipboardSync != nullptr;
+  }
 
   //@}
 
@@ -117,6 +127,8 @@ private:
 
   Client *m_client = nullptr;
   bool m_sentTouchCapable = false; // fork: kMsgCTouchCapable sent
+  bool m_sentClipboardV2 = false;  // fork: kMsgCClipboardV2 sent
+  std::unique_ptr<ClipboardSync> m_clipboardSync; // fork: set once the server agreed on v2
   deskflow::IStream *m_stream = nullptr;
 
   uint32_t m_seqNum = 0;

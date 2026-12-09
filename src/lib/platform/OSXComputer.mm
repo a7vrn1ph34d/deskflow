@@ -31,6 +31,7 @@
 #include "platform/OSXKeyState.h"
 #include "platform/OSXMediaKeySupport.h"
 #include "platform/OSXPasteboardPeeker.h"
+#include "platform/OSXPasteboardSync.h"
 #include "platform/OSXScreenSaver.h"
 #include "deskflow/TouchFrame.h"
 
@@ -705,8 +706,12 @@ void OSXComputer::hideCursor()
 
 void OSXComputer::enable()
 {
-  // watch the clipboard
-  m_clipboardTimer = m_events->newTimer(1.0, nullptr);
+  // watch the clipboard. fork (clipboard v2): macOS has no pasteboard change
+  // notification (NSPasteboard only exposes changeCount; Maccy polls it too),
+  // so poll the change count -- one cheap integer read -- every 250 ms. The
+  // contents are read only when it changed, on a background queue. Also checked
+  // right away when the cursor leaves this computer.
+  m_clipboardTimer = m_events->newTimer(0.25, nullptr);
   m_events->addHandler(EventTypes::Timer, m_clipboardTimer, [this](const auto &) { checkClipboards(); });
 
   m_axTimer = m_events->newTimer(1.0, nullptr);
@@ -862,6 +867,9 @@ bool OSXComputer::canLeave()
 
 void OSXComputer::leave()
 {
+  // fork (clipboard v2): share a just-copied clipboard without waiting for the next poll
+  checkClipboards();
+
   hideCursor();
 
   if (m_isPrimary) {
@@ -882,6 +890,8 @@ bool OSXComputer::setClipboard(ClipboardID, const IClipboard *src)
   if (src != nullptr) {
     LOG_DEBUG("setting clipboard");
     Clipboard::copy(&m_pasteboard, src);
+    // fork (clipboard v2): our own write is not a new clipboard to share
+    m_clipboardOwnWrite = deskflow::osx::pasteboardChangeCount();
   }
   return true;
 }
@@ -889,11 +899,48 @@ bool OSXComputer::setClipboard(ClipboardID, const IClipboard *src)
 void OSXComputer::checkClipboards()
 {
   LOG_VERBOSE("checking clipboard");
-  if (m_pasteboard.synchronize()) {
-    LOG_DEBUG("clipboard changed");
-    sendClipboardEvent(EventTypes::ClipboardGrabbed, kClipboardClipboard);
-    sendClipboardEvent(EventTypes::ClipboardGrabbed, kClipboardSelection);
+  const long changeCount = deskflow::osx::pasteboardChangeCount();
+  if (changeCount == m_clipboardChangeCount) {
+    return;
   }
+  m_clipboardChangeCount = changeCount;
+
+  // keep the Carbon pasteboard reference (old protocol) current
+  m_pasteboard.synchronize();
+  if (changeCount == m_clipboardOwnWrite) {
+    LOG_DEBUG("clipboard changed by us");
+    return;
+  }
+
+  LOG_DEBUG("clipboard changed");
+  sendClipboardEvent(EventTypes::ClipboardGrabbed, kClipboardClipboard);
+  sendClipboardEvent(EventTypes::ClipboardGrabbed, kClipboardSelection);
+  readClipboardItemAsync(changeCount);
+}
+
+void OSXComputer::readClipboardItemAsync(long changeCount)
+{
+  // fork (clipboard v2): reading can take a while (an app rendering a promised
+  // image, TIFF -> PNG), so it never runs on the thread that handles input
+  if (m_clipboardQueue == nullptr) {
+    m_clipboardQueue = dispatch_queue_create("org.deskflow.clipboard", DISPATCH_QUEUE_SERIAL);
+  }
+  const size_t maxBytes = static_cast<size_t>(Settings::value(Settings::Server::ClipboardSize).toUInt()) * 1024 * 1024;
+  IEventQueue *events = m_events;
+  void *target = getEventTarget();
+  dispatch_async(static_cast<dispatch_queue_t>(m_clipboardQueue), ^{
+    const auto start = std::chrono::steady_clock::now();
+    long readCount = 0;
+    auto item = deskflow::osx::readPasteboardItem(maxBytes, readCount);
+    if (readCount != changeCount || deskflow::osx::pasteboardChangeCount() != readCount) {
+      // changed again meanwhile; the next check reads the newer contents
+      return;
+    }
+    const auto ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    LOG_INFO("diag: pasteboard read in %lld ms: %s", (long long)ms, item->describe().c_str());
+    events->addEvent(Event(EventTypes::ClipboardItemReady, target, new ClipboardItemEventData(std::move(item))));
+  });
 }
 
 void OSXComputer::openScreensaver(bool notify)

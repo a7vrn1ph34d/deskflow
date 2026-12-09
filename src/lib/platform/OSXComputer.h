@@ -328,6 +328,13 @@ private:
   bool m_ownClipboard;
   EventQueueTimer *m_clipboardTimer;
 
+  // fork (clipboard v2): pasteboard change counts seen / written by us, and the
+  // serial queue that reads the pasteboard off the input thread
+  long m_clipboardChangeCount = -1;
+  long m_clipboardOwnWrite = -1;
+  void *m_clipboardQueue = nullptr; // dispatch_queue_t
+  void readClipboardItemAsync(long changeCount);
+
   EventQueueTimer *m_axTimer;
 
   // window object that gets user input events when the server

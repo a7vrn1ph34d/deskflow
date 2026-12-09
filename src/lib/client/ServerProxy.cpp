@@ -13,6 +13,7 @@
 #include "client/Client.h"
 #include "deskflow/Clipboard.h"
 #include "deskflow/ClipboardChunk.h"
+#include "deskflow/ClipboardSync.h"
 #include "deskflow/DeskflowException.h"
 #include "deskflow/OptionTypes.h"
 #include "deskflow/ProtocolTypes.h"
@@ -339,6 +340,23 @@ ServerProxy::ConnectionResult ServerProxy::parseMessage(const uint8_t *code)
     setClipboard();
   }
 
+  // fork: clipboard v2 (deskflow/ClipboardSync.h)
+  else if (memcmp(code, kMsgCClipboardV2, 4) == 0) {
+    uint16_t version = 0;
+    ProtocolUtil::readf(m_stream, kMsgCClipboardV2 + 4, &version);
+    if (!m_clipboardSync) {
+      LOG_INFO("server syncs the clipboard in the background (v%d)", version);
+      m_clipboardSync = std::make_unique<ClipboardSync>(m_stream, "server");
+      m_clipboardSync->setItemHandler([this](ClipboardItemPtr item) { m_client->setClipboardItem(std::move(item)); });
+      m_client->onClipboardV2Enabled();
+    }
+  }
+
+  else if (m_clipboardSync && ClipboardSync::isV2Message(code)) {
+    m_clipboardSync->setMaxBytes(m_client->getMaximumClipboardReceiveSizeBytes());
+    m_clipboardSync->handleMessage(code);
+  }
+
   else if (memcmp(code, kMsgCResetOptions, 4) == 0) {
     resetOptions();
   }
@@ -399,6 +417,14 @@ bool ServerProxy::onGrabClipboard(ClipboardID id)
   LOG_VERBOSE("sending clipboard %d changed", id);
   ProtocolUtil::writef(m_stream, kMsgCClipboard, id, m_seqNum);
   return true;
+}
+
+void ServerProxy::sendClipboardItem(ClipboardItemPtr item, size_t maxBytes)
+{
+  if (m_clipboardSync) {
+    m_clipboardSync->setMaxBytes(maxBytes);
+    m_clipboardSync->send(std::move(item), false);
+  }
 }
 
 void ServerProxy::onClipboardChanged(ClipboardID id, const IClipboard *clipboard)
@@ -880,6 +906,14 @@ void ServerProxy::queryInfo()
     m_sentTouchCapable = true;
     LOG_INFO("announcing trackpad gesture support to the server");
     ProtocolUtil::writef(m_stream, kMsgCTouchCapable);
+  }
+
+  // fork: offer background clipboard sync; a fork server answers with its own
+  // kMsgCClipboardV2. Sent under the same condition as kMsgCTouchCapable, which
+  // already assumes a fork server.
+  if (!m_sentClipboardV2 && m_sentTouchCapable) {
+    m_sentClipboardV2 = true;
+    ProtocolUtil::writef(m_stream, kMsgCClipboardV2, ClipboardSync::kVersion);
   }
 }
 

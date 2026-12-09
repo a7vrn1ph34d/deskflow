@@ -95,6 +95,8 @@ elseif(APPLE)
     OSXMediaKeySupport.m
     OSXPasteboardPeeker.h
     OSXPasteboardPeeker.m
+    OSXPasteboardSync.h
+    OSXPasteboardSync.mm
     OSXPowerManager.cpp
     OSXPowerManager.h
     OSXScreenSaver.cpp

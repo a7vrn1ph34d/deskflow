@@ -476,7 +476,9 @@ void Server::switchComputer(BaseClientProxy *dst, int32_t x, int32_t y, bool for
 
     // update the primary client's clipboards if we're leaving the
     // primary computer.
-    if (m_active == m_primaryClient && m_enableClipboard) {
+    // fork: clipboard v2 clients are synced in the background, so only read
+    // the primary's clipboard here (slow: whole clipboard, as BMP) for old ones
+    if (m_active == m_primaryClient && m_enableClipboard && hasLegacyClipboardClient()) {
       for (ClipboardID id = 0; id < kClipboardEnd; ++id) {
         const ClipboardInfo &clipboard = m_clipboards[id];
         if (clipboard.m_clipboardOwner == getName(m_primaryClient)) {
@@ -506,7 +508,7 @@ void Server::switchComputer(BaseClientProxy *dst, int32_t x, int32_t y, bool for
     // enter new computer
     m_active->enter(x, y, m_seqNum, m_primaryClient->getToggleMask(), forScreensaver);
 
-    if (m_enableClipboard) {
+    if (m_enableClipboard && !m_active->isClipboardV2()) {
       // send the clipboard data to new active computer
       for (ClipboardID id = 0; id < kClipboardEnd; ++id) {
         // Hackity hackity hack
@@ -1221,9 +1223,63 @@ void Server::handleClipboardGrabbed(const Event &event, BaseClientProxy *grabber
     }
   }
 
-  if (grabber == m_primaryClient && m_active != m_primaryClient) {
+  if (grabber == m_primaryClient && m_active != m_primaryClient && !m_active->isClipboardV2()) {
     LOG_DEBUG("clipboard grabbed while active computer was changed, resending clipboard data");
     onClipboardChanged(m_primaryClient, info->m_id, clipboard.m_clipboardSeqNum);
+  }
+}
+
+bool Server::hasLegacyClipboardClient() const
+{
+  for (const auto &[name, client] : m_clients) {
+    if (client != m_primaryClient && !client->isClipboardV2()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void Server::onClipboardItem(BaseClientProxy *from, ClipboardItemPtr item)
+{
+  // fork (clipboard v2)
+  if (!m_enableClipboard || m_maximumClipboardSize == 0 || !item || !m_clientSet.contains(from)) {
+    return;
+  }
+
+  if (item->data.size() > getMaximumClipboardSizeBytes()) {
+    LOG_WARN(
+        "clipboard from \"%s\" is %zu B, over the %zu B limit, not sharing it", getName(from).c_str(),
+        item->data.size(), getMaximumClipboardSizeBytes()
+    );
+    return;
+  }
+
+  if (m_clipboardItem && m_clipboardItem->hash == item->hash) {
+    LOG_DEBUG("clipboard from \"%s\" unchanged", getName(from).c_str());
+    return;
+  }
+  m_clipboardItem = item;
+  LOG_INFO("diag: clipboard from \"%s\": %s", getName(from).c_str(), item->describe().c_str());
+
+  if (from != m_primaryClient) {
+    Clipboard clipboard;
+    clipboard.unmarshall(item->data, 0);
+    m_primaryClient->setClipboardDirty(kClipboardClipboard, true);
+    m_primaryClient->setClipboard(kClipboardClipboard, &clipboard);
+  }
+
+  const bool urgent = (item->flags & ClipboardItem::kPaste) != 0;
+  for (const auto &[name, client] : m_clients) {
+    if (client != from && client != m_primaryClient && client->isClipboardV2()) {
+      client->sendClipboardItem(item, urgent);
+    }
+  }
+}
+
+void Server::onClipboardV2Client(BaseClientProxy *client)
+{
+  if (m_enableClipboard && m_clipboardItem) {
+    client->sendClipboardItem(m_clipboardItem, false);
   }
 }
 
@@ -1960,6 +2016,12 @@ bool Server::addClient(BaseClientProxy *client)
   m_events->addHandler(EventTypes::ClipboardChanged, client->getEventTarget(), [this, client](const auto &e) {
     handleClipboardChanged(e, client);
   });
+  m_events->addHandler(EventTypes::ClipboardItemReady, client->getEventTarget(), [this, client](const auto &e) {
+    // fork (clipboard v2): the primary read a new clipboard item off the input thread
+    if (const auto *data = dynamic_cast<const ClipboardItemEventData *>(e.getDataObject())) {
+      onClipboardItem(client, data->m_item);
+    }
+  });
 
   // add to list
   m_clientSet.insert(client);
@@ -1990,6 +2052,7 @@ bool Server::removeClient(BaseClientProxy *client)
   m_events->removeHandler(ComputerShapeChanged, client->getEventTarget());
   m_events->removeHandler(ClipboardGrabbed, client->getEventTarget());
   m_events->removeHandler(ClipboardChanged, client->getEventTarget());
+  m_events->removeHandler(ClipboardItemReady, client->getEventTarget());
 
   // remove from list
   m_clients.erase(getName(client));

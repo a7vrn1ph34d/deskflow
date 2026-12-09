@@ -8,10 +8,13 @@
 
 #include "base/Log.h"
 #include "deskflow/ClipboardChunk.h"
+#include "deskflow/ProtocolTypes.h"
 #include "deskflow/ProtocolUtil.h"
 #include "deskflow/StreamChunker.h"
 #include "io/IStream.h"
 #include "server/Server.h"
+
+#include <cstring>
 
 //
 // ClientProxy1_6
@@ -31,8 +34,58 @@ ClientProxy1_6::~ClientProxy1_6()
   m_events->removeHandler(EventTypes::ClipboardSending, this);
 }
 
+bool ClientProxy1_6::parseMessage(const uint8_t *code)
+{
+  // fork: clipboard v2 (deskflow/ClipboardSync.h)
+  if (memcmp(code, kMsgCClipboardV2, 4) == 0) {
+    uint16_t version = 0;
+    if (!ProtocolUtil::readf(getStream(), kMsgCClipboardV2 + 4, &version)) {
+      return false;
+    }
+    if (m_clipboardSync) {
+      return true;
+    }
+    LOG_INFO("client \"%s\" syncs the clipboard in the background (v%d)", getName().c_str(), version);
+    ProtocolUtil::writef(getStream(), kMsgCClipboardV2, ClipboardSync::kVersion);
+    m_clipboardSync = std::make_unique<ClipboardSync>(getStream(), getName());
+    m_clipboardSync->setMaxBytes(getServer()->getMaximumClipboardSizeBytes());
+    m_clipboardSync->setItemHandler([this](ClipboardItemPtr item) { getServer()->onClipboardItem(this, item); });
+    getServer()->onClipboardV2Client(this);
+    return true;
+  }
+  if (m_clipboardSync && ClipboardSync::isV2Message(code)) {
+    return m_clipboardSync->handleMessage(code);
+  }
+  return ClientProxy1_5::parseMessage(code);
+}
+
+void ClientProxy1_6::sendClipboardItem(ClipboardItemPtr item, bool urgent)
+{
+  if (m_clipboardSync) {
+    m_clipboardSync->setMaxBytes(getServer()->getMaximumClipboardSizeBytes());
+    m_clipboardSync->send(std::move(item), urgent);
+  }
+}
+
+void ClientProxy1_6::grabClipboard(ClipboardID id)
+{
+  if (!m_clipboardSync) {
+    ClientProxy1_5::grabClipboard(id);
+  }
+}
+
+void ClientProxy1_6::setClipboardDirty(ClipboardID id, bool dirty)
+{
+  if (!m_clipboardSync) {
+    ClientProxy1_5::setClipboardDirty(id, dirty);
+  }
+}
+
 void ClientProxy1_6::setClipboard(ClipboardID id, const IClipboard *clipboard)
 {
+  if (m_clipboardSync) {
+    return;
+  }
   // ignore if this clipboard is already clean
   if (m_clipboard[id].m_dirty) {
     // this clipboard is now clean

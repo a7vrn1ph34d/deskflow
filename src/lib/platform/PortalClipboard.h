@@ -26,21 +26,25 @@ public:
   };
 
   // Listed in preference order: richer formats first.
+  // fork (clipboard v2): images travel as the PNG/JPEG bytes that were copied;
+  // other image types are converted only when a program pastes them.
   static constexpr SupportedMime kSupportedMimes[] = {
-      {"image/png", IClipboard::Format::Bitmap},
+      {"image/png", IClipboard::Format::PNG},
+      {"image/jpeg", IClipboard::Format::JPEG},
+      {"text/html", IClipboard::Format::HTML},
       {"text/plain;charset=utf-8", IClipboard::Format::Text},
       {"text/plain", IClipboard::Format::Text},
   };
 
   static constexpr int kReadTimeoutMs = 200;
-  static constexpr int kWriteTimeoutMs = 200;
+  static constexpr int kWriteTimeoutMs = 2000;
   static constexpr qint64 kChunkBytes = 64 * 1024;
 
   static QByteArray formatMimeTypes(const char *const *mimeTypes);
   static const SupportedMime *findSupportedMime(const char *mime);
   static const SupportedMime *pickSupportedMime(const char *const *available);
-  static QByteArray encodeFormat(IClipboard::Format format, const QByteArray &data);
-  static QByteArray decodeFormat(IClipboard::Format format, const QByteArray &bytes);
+  //! Bytes to hand a program asking for \p mime, converting images if needed
+  static QByteArray bytesForMime(EiClipboard *cache, const char *mime);
   static QByteArray readSelectionBytes(XdpSession *session, const char *mime, qint64 maxBytes);
 
   /// Advertise the cache's formats to the portal selection.

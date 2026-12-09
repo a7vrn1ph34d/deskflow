@@ -947,6 +947,53 @@ extern const char *const kMsgCTouchCapable;
  */
 extern const char *const kMsgDScreenZoom;
 
+/**
+ * @brief Clipboard v2 capability (fork-only)
+ *
+ * **Message Code**: `"CCLX"`
+ * **Direction**: both
+ * **Format**: `"CCLX%2i"` -- $1: clipboard v2 version (ClipboardSync::kVersion)
+ *
+ * The client sends it once after its first kMsgDInfo; a fork server answers
+ * with its own. From then on the connection syncs the clipboard in the
+ * background with the messages below and no longer sends kMsgCClipboard /
+ * kMsgDClipboard or the clipboard on every screen switch.
+ */
+extern const char *const kMsgCClipboardV2;
+
+/**
+ * @brief New clipboard item (fork-only, clipboard v2)
+ *
+ * **Format**: `"DCLO%4i%4i%4i%s"` -- $1 sequence, $2 ClipboardItem flags,
+ * $3 total bytes of the IClipboard::marshall data, $4 SHA-256 of that data.
+ * kMsgDClipboardChunk messages with the same sequence follow.
+ */
+extern const char *const kMsgDClipboardOffer;
+
+/**
+ * @brief Clipboard item data (fork-only, clipboard v2)
+ *
+ * **Format**: `"DCLK%4i%S"` -- $1 sequence, $2 next piece of the data
+ * (at most ClipboardSync::kChunkBytes). Read with kMsgDClipboardChunkRead.
+ */
+extern const char *const kMsgDClipboardChunk;
+extern const char *const kMsgDClipboardChunkRead;
+
+/**
+ * @brief Clipboard item acknowledgement (fork-only, clipboard v2)
+ *
+ * **Format**: `"DCLA%4i%4i"` -- $1 sequence, $2 bytes received so far.
+ * The sender keeps at most ClipboardSync::kWindowBytes unacknowledged.
+ */
+extern const char *const kMsgDClipboardAck;
+
+/**
+ * @brief Clipboard item cancelled (fork-only, clipboard v2)
+ *
+ * **Format**: `"DCLX%4i"` -- $1 sequence; a newer item replaces it.
+ */
+extern const char *const kMsgDClipboardCancel;
+
 /** @} */ // end of protocol_mouse group
 
 /**

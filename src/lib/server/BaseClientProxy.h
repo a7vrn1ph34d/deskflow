@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "deskflow/ClipboardSync.h"
 #include "deskflow/IClient.h"
 
 #include <cstdint>
@@ -92,6 +93,16 @@ public:
   virtual void screenZoom(uint8_t /*action*/, int32_t /*ratioMilli*/)
   {
     // only clients that sent kMsgCTouchCapable handle these
+  }
+  //! fork: true once the client and this server agreed on clipboard v2
+  virtual bool isClipboardV2() const
+  {
+    return false;
+  }
+  //! fork (clipboard v2): send a clipboard item in the background
+  virtual void sendClipboardItem(ClipboardItemPtr /*item*/, bool /*urgent*/)
+  {
+    // only clipboard v2 clients
   }
   //! fork: true once the client sent kMsgCTouchCapable
   virtual bool isTouchCapable() const

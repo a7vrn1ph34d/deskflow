@@ -12,6 +12,7 @@
 #include "base/Stopwatch.h"
 #include "common/NetworkProtocol.h"
 #include "deskflow/Clipboard.h"
+#include "deskflow/ClipboardSync.h"
 #include "deskflow/ClipboardTypes.h"
 #include "deskflow/KeyTypes.h"
 #include "deskflow/MouseTypes.h"
@@ -199,6 +200,14 @@ public:
   void getClients(std::vector<std::string> &list) const;
   void sendConnectedClientsIpc() const;
   size_t getMaximumClipboardSizeBytes() const;
+
+  //! fork (clipboard v2): a computer has a new clipboard item. From the
+  //! primary it goes to every v2 client; from a client it is written to the
+  //! primary's clipboard and forwarded to the other v2 clients.
+  void onClipboardItem(BaseClientProxy *from, ClipboardItemPtr item);
+
+  //! fork (clipboard v2): \p client just enabled clipboard v2
+  void onClipboardV2Client(BaseClientProxy *client);
 
   //@}
 
@@ -421,6 +430,10 @@ private:
 
   // clipboard cache
   ClipboardInfo m_clipboards[kClipboardEnd];
+
+  // fork (clipboard v2): the current clipboard item, shared by all v2 computers
+  ClipboardItemPtr m_clipboardItem;
+  bool hasLegacyClipboardClient() const;
 
   // used in hello message sent to the client
   NetworkProtocol m_protocol = NetworkProtocol::Barrier;

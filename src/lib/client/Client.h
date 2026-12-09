@@ -13,6 +13,7 @@
 #include "base/Event.h"
 #include "base/EventTypes.h"
 #include "common/Enums.h"
+#include "deskflow/ClipboardSync.h"
 #include "deskflow/IClipboard.h"
 #include "net/NetworkAddress.h"
 
@@ -192,6 +193,10 @@ public:
   void screenZoom(uint8_t action, int32_t ratioMilli);
   //! fork: true if this client can replay touch frames (sends kMsgCTouchCapable)
   bool canFakeTouch() const;
+  //! fork (clipboard v2): the server agreed on background clipboard sync
+  void onClipboardV2Enabled();
+  //! fork (clipboard v2): a clipboard item arrived from the server
+  void setClipboardItem(ClipboardItemPtr item);
   void screensaver(bool activate) override;
   void resetOptions() override;
   void setOptions(const OptionsList &options) override;
@@ -200,6 +205,7 @@ public:
 private:
   void saveRelativeRestorePosition();
   void sendClipboard(ClipboardID);
+  void sendClipboardItem(ClipboardItemPtr item); // fork (clipboard v2)
   void sendEvent(deskflow::EventTypes);
   void sendConnectionFailedEvent(const char *msg);
   void setupConnecting();
@@ -240,6 +246,8 @@ private:
   bool m_connectOnResume = false;
   bool m_ownClipboard[kClipboardEnd];
   bool m_sentClipboard[kClipboardEnd];
+  bool m_clipboardV2 = false;        // fork: background clipboard sync with the server
+  bool m_computerSendsItems = false; // fork: the computer posts ClipboardItemReady itself
   IClipboard::Time m_timeClipboard[kClipboardEnd];
   std::string m_dataClipboard[kClipboardEnd];
   IEventQueue *m_events = nullptr;

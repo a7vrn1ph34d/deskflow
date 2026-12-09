@@ -32,6 +32,7 @@
 
 #include <QMetaEnum>
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 
@@ -242,7 +243,7 @@ bool Client::leave()
 
   m_computer->leave();
 
-  if (m_enableClipboard) {
+  if (m_enableClipboard && !m_clipboardV2) {
     // send clipboards that we own and that have changed
     for (ClipboardID id = 0; id < kClipboardEnd; ++id) {
       if (m_ownClipboard[id]) {
@@ -259,6 +260,39 @@ void Client::setClipboard(ClipboardID id, const IClipboard *clipboard)
   m_computer->setClipboard(id, clipboard);
   m_ownClipboard[id] = false;
   m_sentClipboard[id] = false;
+}
+
+void Client::onClipboardV2Enabled()
+{
+  m_clipboardV2 = true;
+}
+
+void Client::setClipboardItem(ClipboardItemPtr item)
+{
+  // fork (clipboard v2): applied right away, whichever computer is active
+  if (!m_enableClipboard || !item) {
+    return;
+  }
+  const auto start = std::chrono::steady_clock::now();
+  Clipboard clipboard;
+  clipboard.unmarshall(item->data, 0);
+  m_computer->setClipboard(kClipboardClipboard, &clipboard);
+  m_ownClipboard[kClipboardClipboard] = false;
+  m_sentClipboard[kClipboardClipboard] = false;
+  const auto ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+  LOG_INFO("diag: clipboard applied in %lld ms", (long long)ms);
+}
+
+void Client::sendClipboardItem(ClipboardItemPtr item)
+{
+  if (!m_enableClipboard || m_maximumClipboardSize == 0 || !item) {
+    return;
+  }
+  auto *proxy = m_server;
+  if (proxy != nullptr) {
+    proxy->sendClipboardItem(std::move(item), m_maximumClipboardSize * 1024);
+  }
 }
 
 void Client::grabClipboard(ClipboardID id)
@@ -517,6 +551,14 @@ bool Client::setupComputer(int16_t protocolMinor)
     m_events->addHandler(EventTypes::ClipboardGrabbed, getEventTarget(), [this](const auto &e) {
       handleClipboardGrabbed(e);
     });
+    m_events->addHandler(EventTypes::ClipboardItemReady, getEventTarget(), [this](const auto &e) {
+      // fork (clipboard v2): the computer read its clipboard off the input thread
+      m_computerSendsItems = true;
+      if (const auto *data = dynamic_cast<const ClipboardItemEventData *>(e.getDataObject());
+          data != nullptr && m_clipboardV2) {
+        sendClipboardItem(data->m_item);
+      }
+    });
   }
   return m_server != nullptr;
 }
@@ -569,6 +611,7 @@ void Client::cleanupComputer()
     }
     m_events->removeHandler(EventTypes::ComputerShapeChanged, getEventTarget());
     m_events->removeHandler(EventTypes::ClipboardGrabbed, getEventTarget());
+    m_events->removeHandler(EventTypes::ClipboardItemReady, getEventTarget());
     delete m_server;
     m_server = nullptr;
   }
@@ -596,6 +639,7 @@ void Client::handleConnected()
   setupConnection();
 
   // reset clipboard state
+  m_clipboardV2 = false;
   for (ClipboardID id = 0; id < kClipboardEnd; ++id) {
     m_ownClipboard[id] = false;
     m_sentClipboard[id] = false;
@@ -671,6 +715,18 @@ void Client::handleClipboardGrabbed(const Event &event)
   }
 
   const auto *info = static_cast<const IComputer::ClipboardInfo *>(event.getData());
+
+  if (m_clipboardV2) {
+    // fork (clipboard v2): send the new clipboard now, not when leaving; the
+    // server is not told about ownership (no kMsgCClipboard)
+    if (info->m_id != kClipboardClipboard || m_computerSendsItems) {
+      return;
+    }
+    Clipboard clipboard;
+    m_computer->getClipboard(info->m_id, &clipboard);
+    sendClipboardItem(ClipboardItem::fromClipboard(clipboard, 0));
+    return;
+  }
 
   // grab ownership
   m_server->onGrabClipboard(info->m_id);

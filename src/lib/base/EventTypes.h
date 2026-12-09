@@ -243,6 +243,10 @@ enum class EventTypes : uint32_t
   /// This event is sent whenever a clipboard chunk is transferred.
   ClipboardSending,
 
+  /// fork (clipboard v2): a computer read a new clipboard item. The data
+  /// object is a ClipboardItemEventData (deskflow/ClipboardSync.h).
+  ClipboardItemReady,
+
   /// Start libei
   EIConnected,
 
