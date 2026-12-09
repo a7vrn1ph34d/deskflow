@@ -1,0 +1,92 @@
+name: "Fork release (Ubuntu 26.04 x86_64)"
+
+# Fork-only workflow (not upstream). Builds the Linux client for
+# intel-macbook-pro (Ubuntu 26.04, GNOME/mutter via libei) as a .deb in an
+# ubuntu:26.04 container, with upstream's Debian dependency list and CMake
+# flags, and attaches it to a pre-release "fork-linux-<FORK_LINUX_RELEASE>".
+# Kept apart from fork-macos.yml so a client-only change does not need a new
+# macOS build (every macOS build needs Accessibility granted again).
+
+on:
+  push:
+    branches: [qos-dscp]
+    paths-ignore: ["**.md", "doc/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Bump for every build meant to be installed; a published tag is never rebuilt.
+  FORK_LINUX_RELEASE: "1.27.0-qos.4"
+
+jobs:
+  ubuntu-x86_64:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 30
+    steps:
+      - name: Install git and gh
+        run: |
+          apt update -qqq >/dev/null
+          apt install -qqq -y git devscripts gh >/dev/null
+
+      - name: Fancy Checkout
+        uses: sithlord48/fancy-checkout@v2
+
+      - name: Skip if this release already exists
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if gh release view "fork-linux-$FORK_LINUX_RELEASE" >/dev/null 2>&1; then
+            echo "fork-linux-$FORK_LINUX_RELEASE already released; bump FORK_LINUX_RELEASE to build again."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install dependencies
+        if: steps.check.outputs.build == 'true'
+        uses: ./.github/actions/install-dependencies
+        with:
+          like: debian
+
+      - name: Configure
+        if: steps.check.outputs.build == 'true'
+        run: >
+          cmake -Bbuild -G Ninja -DCMAKE_BUILD_TYPE=Release -DSKIP_BUILD_TESTS=ON
+          -DCMAKE_COMPILE_WARNING_AS_ERROR=ON -DCMAKE_INSTALL_PREFIX=/usr
+          -DPACKAGE_VERSION_LABEL="$FORK_LINUX_RELEASE"
+
+      - name: Build and package
+        if: steps.check.outputs.build == 'true'
+        run: cmake --build build --config Release -j8 --target package
+
+      - name: Check the package (installs, runs, smooth scroll present)
+        if: steps.check.outputs.build == 'true'
+        run: |
+          set -euo pipefail
+          DEB=$(ls build/deskflow*.deb)
+          apt install -qqq -y "./$DEB" >/dev/null
+          dpkg -s deskflow | grep -E '^(Package|Version):'
+          # the client must call libei's smooth scroll, not only the discrete one
+          nm -D --undefined-only /usr/bin/deskflow-core | grep -q ' ei_device_scroll_delta$'
+          QT_QPA_PLATFORM=offscreen deskflow-core --version
+          QT_QPA_PLATFORM=offscreen deskflow --version
+
+      - name: Create the pre-release
+        if: steps.check.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd build
+          sha256sum deskflow*.deb > sums.txt
+          gh release create "fork-linux-$FORK_LINUX_RELEASE" deskflow*.deb sums.txt \
+            --repo "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
+            --title "fork-linux-$FORK_LINUX_RELEASE" --notes-file ../.github/fork-release-notes.md

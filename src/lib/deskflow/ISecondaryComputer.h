@@ -70,6 +70,17 @@ public:
     return delta;
   }
 
+  /**
+   * @brief fork: like applyScrollModifier, but without rounding to an integer.
+   * Small (sub-notch) deltas from trackpads and smooth-scrolling mice would
+   * otherwise be truncated to 0 when the scale is below 1.
+   */
+  void applyScrollModifier(double &x, double &y) const
+  {
+    y = m_invertYScroll ? y * -m_yScrollScale : y * m_yScrollScale;
+    x = m_invertXScroll ? x * -m_xScrollScale : x * m_xScrollScale;
+  }
+
 private:
   /**
    * @brief this member is used to modify the verical scroll direction.

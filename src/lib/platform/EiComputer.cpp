@@ -370,12 +370,22 @@ void EiComputer::fakeMouseWheel(ScrollDelta delta) const
   if (!m_eiPointer)
     return;
 
-  delta = applyScrollModifier(delta);
+  // fork: send a smooth scroll delta instead of ei_device_scroll_discrete.
+  // mutter divides discrete values by 120 and drops the remainder, so any
+  // delta below one notch (trackpad and smooth-scrolling mice forwarded from a
+  // macOS server, or a notch times a scale below 1) did not scroll at all.
+  // mutter treats a smooth delta of 10 as one notch (value120 = delta * 12) and
+  // accumulates the rest, so whole notches still produce wheel clicks.
+  double x = delta.x;
+  double y = delta.y;
+  applyScrollModifier(x, y);
+  if (x == 0.0 && y == 0.0)
+    return;
   // libei and deskflow seem to use opposite directions, so we have
   // to send EI the opposite of the value received if we want to remain
   // compatible with other platforms (including X11).
   ensureEmulating();
-  ei_device_scroll_discrete(m_eiPointer, -delta.x, -delta.y);
+  ei_device_scroll_delta(m_eiPointer, -x * 10.0 / s_scrollDelta, -y * 10.0 / s_scrollDelta);
   ei_device_frame(m_eiPointer, ei_now(m_ei));
 }
 
