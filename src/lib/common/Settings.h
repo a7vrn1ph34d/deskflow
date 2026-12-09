@@ -41,6 +41,10 @@ public:
     inline static const auto InvertXScroll = QStringLiteral("client/invertXScroll");
     inline static const auto YScrollScale = QStringLiteral("client/yScrollScale");
     inline static const auto XScrollScale = QStringLiteral("client/xScrollScale");
+    // fork: trackpad gestures replayed on the virtual touchpad (UinputTouchpad)
+    inline static const auto TouchScrollScale = QStringLiteral("client/touchScrollScale");
+    inline static const auto TouchSwipeScale = QStringLiteral("client/touchSwipeScale");
+    inline static const auto TouchPinchScale = QStringLiteral("client/touchPinchScale");
     inline static const auto LanguageSync = QStringLiteral("client/languageSync");
     inline static const auto RemoteHost = QStringLiteral("client/remoteHost");
     inline static const auto XdpClipboardRetried = QStringLiteral("client/xdpClipboardRetried");
@@ -280,6 +284,9 @@ private:
     , Client::RemoteHost
     , Client::YScrollScale
     , Client::XScrollScale
+    , Client::TouchScrollScale
+    , Client::TouchSwipeScale
+    , Client::TouchPinchScale
     , Core::CoreMode
     , Core::Interface
     , Core::LastVersion

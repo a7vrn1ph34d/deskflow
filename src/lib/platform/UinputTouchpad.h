@@ -27,6 +27,13 @@ class UinputTouchpad
 {
 public:
   UinputTouchpad();
+
+  //! Call first thing in main(). If the program runs setgid (deskflow-core is
+  //! setgid uinput on intel-macbook-pro), open /dev/uinput with that group, then
+  //! drop the group and make the process dumpable again. A setgid process's
+  //! /proc entries belong to root, and xdg-desktop-portal refuses it ("Unable
+  //! to open /proc/<pid>/root"), so the remote desktop session would fail.
+  static void openBeforeDroppingPrivileges();
   ~UinputTouchpad();
   UinputTouchpad(const UinputTouchpad &) = delete;
   UinputTouchpad &operator=(const UinputTouchpad &) = delete;
@@ -52,6 +59,24 @@ private:
   std::array<int32_t, 5> m_trackingId{-1, -1, -1, -1, -1};
   int32_t m_nextTrackingId = 1;
   int m_lastCount = 0;
+
+  // gesture shaping (see frame()): settings, and the state of the current
+  // finger set. Positions here are in mm; the virtual pad is s_padScale times
+  // the server's trackpad so scaled gestures have room, and each gesture is
+  // centred on it (away from libinput's palm edge zones).
+  double m_scrollScale = 1.0;
+  double m_swipeScale = 1.0;
+  double m_pinchScale = 1.0;
+  uint32_t m_gestureMask = 0;
+  double m_startCx = 0;
+  double m_startCy = 0;
+  double m_startSpread = 0;
+  double m_offsetX = 0;
+  double m_offsetY = 0;
+  double m_lastOutCx = 0;
+  double m_lastOutCy = 0;
+  double m_lastInCx = 0;
+  double m_lastInCy = 0;
 };
 
 } // namespace deskflow

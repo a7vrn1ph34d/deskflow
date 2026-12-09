@@ -6,24 +6,66 @@
 #include "platform/UinputTouchpad.h"
 
 #include "base/Log.h"
+#include "common/Settings.h"
 #include "deskflow/TouchFrame.h"
 
+#include <algorithm>
 #include <cerrno>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
 #include <sys/ioctl.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 
 namespace deskflow {
 
 // positions are sent to the kernel in 1/100 mm, so the resolution is 100 units per mm
 static const int32_t s_unitsPerMm = 100;
+// the virtual pad is this many times the server's trackpad (room for scaled gestures)
+static const int s_padScale = 3;
+
+// /dev/uinput opened by openBeforeDroppingPrivileges (or -1)
+static int s_preopenedFd = -1;
+static int s_preopenErrno = 0;
+
+void UinputTouchpad::openBeforeDroppingPrivileges()
+{
+  const gid_t gid = getgid();
+  if (getegid() == gid) {
+    return; // not setgid: open normally later
+  }
+  s_preopenedFd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+  s_preopenErrno = s_preopenedFd < 0 ? errno : 0;
+  // drop the setgid group for good, then allow /proc access again (changing
+  // credentials clears the dumpable flag)
+  if (setresgid(gid, gid, gid) != 0) {
+    abort();
+  }
+  prctl(PR_SET_DUMPABLE, 1, 0, 0, 0);
+}
 
 UinputTouchpad::UinputTouchpad()
 {
-  m_fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+  if (s_preopenedFd >= 0) {
+    m_fd = s_preopenedFd;
+    s_preopenedFd = -1;
+  } else {
+    m_fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (m_fd < 0 && s_preopenErrno != 0) {
+      errno = s_preopenErrno;
+    }
+  }
+  const auto scale = [](const QString &key) { return std::clamp(Settings::value(key).toDouble(), 0.1, 10.0); };
+  m_scrollScale = scale(Settings::Client::TouchScrollScale);
+  m_swipeScale = scale(Settings::Client::TouchSwipeScale);
+  m_pinchScale = scale(Settings::Client::TouchPinchScale);
+  LOG_INFO(
+      "trackpad gesture scales: scroll %.2f, swipe %.2f, pinch %.2f", m_scrollScale, m_swipeScale, m_pinchScale
+  );
   if (m_fd < 0) {
     LOG_INFO("trackpad gestures unavailable: cannot open /dev/uinput: %s", strerror(errno));
   } else {
@@ -82,9 +124,11 @@ bool UinputTouchpad::create(uint16_t widthMm100, uint16_t heightMm100)
     abs.absinfo.resolution = resolution;
     return check(ioctl(m_fd, UI_SET_ABSBIT, code), "UI_SET_ABSBIT") && check(ioctl(m_fd, UI_ABS_SETUP, &abs), "UI_ABS_SETUP");
   };
-  ok = ok && absSetup(ABS_X, widthMm100, s_unitsPerMm) && absSetup(ABS_Y, heightMm100, s_unitsPerMm) &&
+  const int32_t padW = widthMm100 * s_padScale;
+  const int32_t padH = heightMm100 * s_padScale;
+  ok = ok && absSetup(ABS_X, padW, s_unitsPerMm) && absSetup(ABS_Y, padH, s_unitsPerMm) &&
        absSetup(ABS_MT_SLOT, touch::kMaxFingers - 1, 0) && absSetup(ABS_MT_TRACKING_ID, 65535, 0) &&
-       absSetup(ABS_MT_POSITION_X, widthMm100, s_unitsPerMm) && absSetup(ABS_MT_POSITION_Y, heightMm100, s_unitsPerMm);
+       absSetup(ABS_MT_POSITION_X, padW, s_unitsPerMm) && absSetup(ABS_MT_POSITION_Y, padH, s_unitsPerMm);
 
   uinput_setup setup{};
   setup.id.bustype = BUS_VIRTUAL;
@@ -102,7 +146,10 @@ bool UinputTouchpad::create(uint16_t widthMm100, uint16_t heightMm100)
   m_heightMm100 = heightMm100;
   m_trackingId.fill(-1);
   m_lastCount = 0;
-  LOG_INFO("virtual touchpad created, %.1f x %.1f mm", widthMm100 / 100.0, heightMm100 / 100.0);
+  m_gestureMask = 0;
+  LOG_INFO(
+      "virtual touchpad created, %.1f x %.1f mm (server trackpad x%d)", padW / 100.0, padH / 100.0, s_padScale
+  );
   return true;
 }
 
@@ -128,20 +175,88 @@ void UinputTouchpad::frame(uint16_t widthMm100, uint16_t heightMm100, const std:
     }
   }
 
+  // input positions in mm on the server's trackpad
+  const double inW = m_widthMm100 / 100.0;
+  const double inH = m_heightMm100 / 100.0;
   std::array<bool, touch::kMaxFingers> down{};
-  std::array<int32_t, touch::kMaxFingers> px{};
-  std::array<int32_t, touch::kMaxFingers> py{};
+  std::array<double, touch::kMaxFingers> ix{};
+  std::array<double, touch::kMaxFingers> iy{};
+  uint32_t mask = 0;
+  int n = 0;
   for (const auto packed : fingers) {
     uint32_t slot = 0;
     double x = 0;
     double y = 0;
     touch::unpack(packed, slot, x, y);
-    if (slot >= touch::kMaxFingers) {
+    if (slot >= touch::kMaxFingers || down[slot]) {
       continue;
     }
     down[slot] = true;
-    px[slot] = static_cast<int32_t>(x * m_widthMm100);
-    py[slot] = static_cast<int32_t>(y * m_heightMm100);
+    ix[slot] = x * inW;
+    iy[slot] = y * inH;
+    mask |= 1u << slot;
+    ++n;
+  }
+
+  // centroid and mean distance from it (finger spread)
+  double cx = 0;
+  double cy = 0;
+  for (int s = 0; s < touch::kMaxFingers; ++s) {
+    if (down[s]) {
+      cx += ix[s] / n;
+      cy += iy[s] / n;
+    }
+  }
+  double spread = 0;
+  for (int s = 0; s < touch::kMaxFingers; ++s) {
+    if (down[s]) {
+      spread += std::hypot(ix[s] - cx, iy[s] - cy) / n;
+    }
+  }
+
+  // Shape the gesture: two-finger movement (scrolling) and 3+ finger movement
+  // (swipes) are scaled separately, and a change in spread (pinch) is
+  // amplified. libinput has no speed settings for these, and GNOME none either.
+  if (n > 0 && mask != m_gestureMask) {
+    if (m_gestureMask == 0) {
+      // new gesture: centre it on the (larger) virtual pad
+      m_offsetX = inW * s_padScale / 2 - cx;
+      m_offsetY = inH * s_padScale / 2 - cy;
+    } else {
+      // fingers added/removed: continue from where the output centroid is
+      m_offsetX = m_lastOutCx - m_lastInCx;
+      m_offsetY = m_lastOutCy - m_lastInCy;
+    }
+    m_startCx = cx;
+    m_startCy = cy;
+    m_startSpread = spread;
+    m_gestureMask = mask;
+  } else if (n == 0) {
+    m_gestureMask = 0;
+  }
+  const double move = n >= 3 ? m_swipeScale : m_scrollScale;
+  const double outCx = m_startCx + m_offsetX + (cx - m_startCx) * move;
+  const double outCy = m_startCy + m_offsetY + (cy - m_startCy) * move;
+  double spreadFactor = 1.0;
+  if (m_startSpread > 1.0 && spread > 0.1) {
+    spreadFactor = std::pow(spread / m_startSpread, m_pinchScale - 1.0);
+  }
+  m_lastInCx = cx;
+  m_lastInCy = cy;
+  m_lastOutCx = outCx;
+  m_lastOutCy = outCy;
+
+  const double padW = inW * s_padScale;
+  const double padH = inH * s_padScale;
+  std::array<int32_t, touch::kMaxFingers> px{};
+  std::array<int32_t, touch::kMaxFingers> py{};
+  for (int s = 0; s < touch::kMaxFingers; ++s) {
+    if (down[s]) {
+      const double ox = std::clamp(outCx + (ix[s] - cx) * spreadFactor, 0.0, padW);
+      const double oy = std::clamp(outCy + (iy[s] - cy) * spreadFactor, 0.0, padH);
+      px[s] = static_cast<int32_t>(ox * s_unitsPerMm);
+      py[s] = static_cast<int32_t>(oy * s_unitsPerMm);
+    }
   }
 
   int count = 0;

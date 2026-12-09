@@ -37,7 +37,9 @@
 #include <AppKit/NSEvent.h>
 #include <AppKit/NSTouch.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <dlfcn.h>
 #include <AvailabilityMacros.h>
 #include <IOKit/hidsystem/event_status_driver.h>
 #include <dispatch/dispatch.h>
@@ -186,10 +188,16 @@ OSXComputer::OSXComputer(IEventQueue *events, bool isPrimary, bool enableLangSyn
 
   // install the platform event queue
   m_events->adoptBuffer(new OSXEventQueueBuffer(m_events));
+
+  // fork: trackpad touches for clients that replay them
+  if (m_isPrimary) {
+    startTouchCapture();
+  }
 }
 
 OSXComputer::~OSXComputer()
 {
+  stopTouchCapture(); // fork
   disable();
 
   m_events->adoptBuffer(nullptr);
@@ -1094,95 +1102,231 @@ bool OSXComputer::onScrollEvent(CGEventRef event)
   return onMouseWheel(x, y);
 }
 
-void OSXComputer::onGestureEvent(CGEventRef event)
+// fork: MultitouchSupport (private framework, stable since macOS 10.5 and used
+// by BetterTouchTool, MiddleClick, ...). NSEventTypeGesture events carry no
+// touches while the cursor is on another computer (it is hidden and not over
+// any window), so read the raw contacts instead.
+namespace {
+struct MTPoint
 {
-  using deskflow::touch::kMaxFingers;
-  if (m_isOnComputer || !m_isPrimary) {
-    resetTouches();
+  float x;
+  float y;
+};
+struct MTVector
+{
+  MTPoint pos;
+  MTPoint vel;
+};
+struct MTFinger // 96 bytes on arm64/x86_64 (checked by research/gesture-probe)
+{
+  int32_t frame;
+  double timestamp;
+  int32_t identifier;
+  int32_t state; // 3 make touch, 4 touching, 5 break touch, 7 out of range
+  int32_t fingerId;
+  int32_t handId;
+  MTVector normalized;
+  float size;
+  int32_t zero1;
+  float angle;
+  float majorAxis;
+  float minorAxis;
+  MTVector mm;
+  int32_t zero2[2];
+  float zDensity;
+};
+static_assert(sizeof(MTFinger) == 96, "MultitouchSupport finger layout changed");
+
+using MTContactCallback = int (*)(void *device, MTFinger *fingers, int count, double timestamp, int frame);
+using MTDeviceCreateListFn = CFArrayRef (*)();
+using MTRegisterFn = void (*)(void *, MTContactCallback);
+using MTDeviceStartFn = int32_t (*)(void *, int32_t);
+using MTDeviceStopFn = int32_t (*)(void *);
+using MTDimensionsFn = int32_t (*)(void *, int32_t *, int32_t *);
+
+struct MTApi
+{
+  bool loaded = false;
+  MTDeviceCreateListFn createList = nullptr;
+  MTRegisterFn registerCb = nullptr;
+  MTRegisterFn unregisterCb = nullptr;
+  MTDeviceStartFn start = nullptr;
+  MTDeviceStopFn stop = nullptr;
+  MTDimensionsFn dimensions = nullptr;
+};
+
+MTApi &mtApi()
+{
+  static MTApi api = [] {
+    MTApi a;
+    void *h = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW);
+    if (h == nullptr) {
+      return a;
+    }
+    a.createList = reinterpret_cast<MTDeviceCreateListFn>(dlsym(h, "MTDeviceCreateList"));
+    a.registerCb = reinterpret_cast<MTRegisterFn>(dlsym(h, "MTRegisterContactFrameCallback"));
+    a.unregisterCb = reinterpret_cast<MTRegisterFn>(dlsym(h, "MTUnregisterContactFrameCallback"));
+    a.start = reinterpret_cast<MTDeviceStartFn>(dlsym(h, "MTDeviceStart"));
+    a.stop = reinterpret_cast<MTDeviceStopFn>(dlsym(h, "MTDeviceStop"));
+    a.dimensions = reinterpret_cast<MTDimensionsFn>(dlsym(h, "MTDeviceGetSensorSurfaceDimensions"));
+    a.loaded = a.createList && a.registerCb && a.unregisterCb && a.start && a.stop && a.dimensions;
+    return a;
+  }();
+  return api;
+}
+
+std::atomic<OSXComputer *> s_touchComputer{nullptr};
+
+int mtContactCallback(void *device, MTFinger *fingers, int count, double, int)
+{
+  OSXComputer *computer = s_touchComputer.load();
+  if (computer == nullptr || fingers == nullptr) {
+    return 0;
+  }
+  int32_t w = 0;
+  int32_t h = 0;
+  mtApi().dimensions(device, &w, &h); // 1/100 mm
+  const int n = std::min(count, deskflow::touch::kMaxFingers * 2);
+  std::array<int32_t, 10> ids{};
+  std::array<bool, 10> touching{};
+  std::array<float, 10> xs{};
+  std::array<float, 10> ys{};
+  for (int i = 0; i < n; ++i) {
+    ids[i] = fingers[i].identifier;
+    touching[i] = fingers[i].state == 3 || fingers[i].state == 4;
+    xs[i] = fingers[i].normalized.pos.x;
+    ys[i] = fingers[i].normalized.pos.y;
+  }
+  computer->onTouchContacts(n, ids.data(), touching.data(), xs.data(), ys.data(), w, h);
+  return 0;
+}
+} // namespace
+
+void OSXComputer::startTouchCapture()
+{
+  auto &api = mtApi();
+  if (!api.loaded) {
+    LOG_INFO("trackpad gestures unavailable: MultitouchSupport not found");
     return;
   }
-  @autoreleasepool {
-    NSEvent *ns = [NSEvent eventWithCGEvent:event];
-    if (ns == nil || ns.type != NSEventTypeGesture) {
-      return;
-    }
-    std::array<bool, kMaxFingers> seen{};
-    for (NSTouch *t in [ns touchesMatchingPhase:NSTouchPhaseTouching inView:nil]) {
-      if (t.type != NSTouchTypeIndirect) {
-        continue;
-      }
-      int slot = -1;
-      for (int i = 0; i < kMaxFingers && slot < 0; ++i) {
-        if (m_touchIdentity[i] != nullptr && [(__bridge id)m_touchIdentity[i] isEqual:t.identity]) {
-          slot = i;
-        }
-      }
-      for (int i = 0; i < kMaxFingers && slot < 0; ++i) {
-        if (m_touchIdentity[i] == nullptr) {
-          m_touchIdentity[i] = CFBridgingRetain(t.identity);
-          m_touchStartValid[i] = false;
-          slot = i;
-        }
-      }
-      if (slot < 0) {
-        continue;
-      }
-      seen[slot] = true;
-      m_touchX[slot] = t.normalizedPosition.x;
-      m_touchY[slot] = 1.0 - t.normalizedPosition.y;
-      // deviceSize is in points (1/72 inch)
-      m_touchWidthMm = t.deviceSize.width * 25.4 / 72.0;
-      m_touchHeightMm = t.deviceSize.height * 25.4 / 72.0;
-    }
-    int count = 0;
-    for (int i = 0; i < kMaxFingers; ++i) {
-      if (!seen[i] && m_touchIdentity[i] != nullptr) {
-        CFRelease(m_touchIdentity[i]);
-        m_touchIdentity[i] = nullptr;
-        m_touchStartValid[i] = false;
-      }
-      m_touchDown[i] = seen[i];
-      count += seen[i] ? 1 : 0;
-    }
-
-    if (count < 2) {
-      if (m_touchActive) {
-        m_touchDown.fill(false);
-        sendTouchFrame(false);
-        m_touchActive = false;
-      }
-      m_touchStartValid.fill(false);
-      return;
-    }
-
-    double moved = 0.0;
-    for (int i = 0; i < kMaxFingers; ++i) {
-      if (!seen[i]) {
-        continue;
-      }
-      if (!m_touchStartValid[i]) {
-        m_touchStartValid[i] = true;
-        m_touchStartX[i] = m_touchX[i];
-        m_touchStartY[i] = m_touchY[i];
-      }
-      moved = std::max(
-          moved, std::hypot(
-                     (m_touchX[i] - m_touchStartX[i]) * m_touchWidthMm, (m_touchY[i] - m_touchStartY[i]) * m_touchHeightMm
-                 )
-      );
-    }
-    if (!m_touchActive) {
-      // 2 mm: more than libinput's tap motion threshold (1.3 mm), so the client
-      // never sees a tap: put the fingers down where they landed, then move.
-      static const double s_touchStartMm = 2.0;
-      if (moved < s_touchStartMm) {
-        return;
-      }
-      m_touchActive = true;
-      sendTouchFrame(true);
-    }
-    sendTouchFrame(false);
+  CFArrayRef devices = api.createList();
+  if (devices == nullptr) {
+    return;
   }
+  m_mtDevices = devices;
+  s_touchComputer.store(this);
+  for (CFIndex i = 0; i < CFArrayGetCount(devices); ++i) {
+    auto *device = const_cast<void *>(CFArrayGetValueAtIndex(devices, i));
+    api.registerCb(device, mtContactCallback);
+    api.start(device, 0);
+  }
+  LOG_INFO("trackpad gestures: reading %ld multitouch device(s)", (long)CFArrayGetCount(devices));
+}
+
+void OSXComputer::stopTouchCapture()
+{
+  if (m_mtDevices == nullptr) {
+    return;
+  }
+  auto &api = mtApi();
+  auto devices = static_cast<CFArrayRef>(m_mtDevices);
+  for (CFIndex i = 0; i < CFArrayGetCount(devices); ++i) {
+    auto *device = const_cast<void *>(CFArrayGetValueAtIndex(devices, i));
+    api.unregisterCb(device, mtContactCallback);
+    api.stop(device);
+  }
+  s_touchComputer.store(nullptr);
+  CFRelease(devices);
+  m_mtDevices = nullptr;
+}
+
+void OSXComputer::onTouchContacts(
+    int count, const int32_t *ids, const bool *touching, const float *xs, const float *ys, int widthMm100,
+    int heightMm100
+)
+{
+  using deskflow::touch::kMaxFingers;
+  if (m_isOnComputer) {
+    if (m_touchActive || m_touchFingerId[0] >= 0 || m_touchFingerId[1] >= 0) {
+      resetTouches();
+    }
+    return;
+  }
+  m_touchWidthMm = widthMm100 / 100.0;
+  m_touchHeightMm = heightMm100 / 100.0;
+
+  std::array<bool, kMaxFingers> seen{};
+  for (int c = 0; c < count; ++c) {
+    if (!touching[c]) {
+      continue;
+    }
+    int slot = -1;
+    for (int i = 0; i < kMaxFingers && slot < 0; ++i) {
+      if (m_touchFingerId[i] == ids[c]) {
+        slot = i;
+      }
+    }
+    for (int i = 0; i < kMaxFingers && slot < 0; ++i) {
+      if (m_touchFingerId[i] < 0) {
+        m_touchFingerId[i] = ids[c];
+        m_touchStartValid[i] = false;
+        slot = i;
+      }
+    }
+    if (slot < 0) {
+      continue;
+    }
+    seen[slot] = true;
+    m_touchX[slot] = xs[c];
+    m_touchY[slot] = 1.0 - ys[c];
+  }
+  int fingerCount = 0;
+  for (int i = 0; i < kMaxFingers; ++i) {
+    if (!seen[i]) {
+      m_touchFingerId[i] = -1;
+      m_touchStartValid[i] = false;
+    }
+    m_touchDown[i] = seen[i];
+    fingerCount += seen[i] ? 1 : 0;
+  }
+
+  if (fingerCount < 2) {
+    if (m_touchActive) {
+      m_touchDown.fill(false);
+      sendTouchFrame(false);
+      m_touchActive = false;
+    }
+    m_touchStartValid.fill(false);
+    return;
+  }
+
+  double moved = 0.0;
+  for (int i = 0; i < kMaxFingers; ++i) {
+    if (!seen[i]) {
+      continue;
+    }
+    if (!m_touchStartValid[i]) {
+      m_touchStartValid[i] = true;
+      m_touchStartX[i] = m_touchX[i];
+      m_touchStartY[i] = m_touchY[i];
+    }
+    moved = std::max(
+        moved, std::hypot(
+                   (m_touchX[i] - m_touchStartX[i]) * m_touchWidthMm, (m_touchY[i] - m_touchStartY[i]) * m_touchHeightMm
+               )
+    );
+  }
+  if (!m_touchActive) {
+    // 2 mm: more than libinput's tap motion threshold (1.3 mm), so the client
+    // never sees a tap: put the fingers down where they landed, then move.
+    static const double s_touchStartMm = 2.0;
+    if (moved < s_touchStartMm) {
+      return;
+    }
+    m_touchActive = true;
+    sendTouchFrame(true);
+  }
+  sendTouchFrame(false);
 }
 
 void OSXComputer::sendTouchFrame(bool atStart) const
@@ -1206,12 +1350,7 @@ void OSXComputer::sendTouchFrame(bool atStart) const
 
 void OSXComputer::resetTouches()
 {
-  for (auto &identity : m_touchIdentity) {
-    if (identity != nullptr) {
-      CFRelease(identity);
-      identity = nullptr;
-    }
-  }
+  m_touchFingerId.fill(-1);
   m_touchDown.fill(false);
   m_touchStartValid.fill(false);
   m_touchActive = false;
@@ -1888,12 +2027,6 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
   case NX_NULLEVENT:
     break;
   default:
-    // fork: trackpad touches (swallowed below when off-computer, as before).
-    // Not a case label: NSEventTypeGesture is not a CGEventType value.
-    if (static_cast<uint32_t>(type) == static_cast<uint32_t>(NSEventTypeGesture)) {
-      computer->onGestureEvent(event);
-      break;
-    }
     if (type == NX_SYSDEFINED) {
       if (isMediaKeyEvent(event)) {
         LOG_VERBOSE("detected media key event");

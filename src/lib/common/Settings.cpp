@@ -357,6 +357,14 @@ QVariant Settings::defaultValue(const QString &key)
   if (key == Client::YScrollScale || key == Client::XScrollScale)
     return 1.0;
 
+  // fork: two-finger movement (scrolling), 3+ finger movement (swipes), and
+  // how strongly a change in finger spread is amplified (pinch). Default 1:
+  // replay the fingers as they are; on intel-macbook-pro gesture speed is set
+  // after libinput's gesture decision instead (HomeLab homelab-touchpad-shim),
+  // since changing finger positions here can turn a scroll into a pinch.
+  if (key == Client::TouchScrollScale || key == Client::TouchSwipeScale || key == Client::TouchPinchScale)
+    return 1.0;
+
   if (key == Server::Protocol)
     return networkProtocolToOption(NetworkProtocol::Barrier);
 

@@ -17,6 +17,10 @@
 #include "deskflow/ServerApp.h"
 #include "deskflow/ipc/CoreIpcServer.h"
 
+#if defined(WINAPI_LIBEI)
+#include "platform/UinputTouchpad.h"
+#endif
+
 #if defined(Q_OS_WIN)
 #include "arch/win32/ArchMiscWindows.h"
 #endif
@@ -69,6 +73,10 @@ App *createApp(const CoreArgParser &parser, EventQueue &events, const QString &p
 
 int main(int argc, char **argv)
 {
+#if defined(WINAPI_LIBEI)
+  // fork: before anything else (see UinputTouchpad::openBeforeDroppingPrivileges)
+  deskflow::UinputTouchpad::openBeforeDroppingPrivileges();
+#endif
 #if defined(Q_OS_WIN)
   ArchMiscWindows::setInstanceWin32(GetModuleHandle(nullptr));
 #endif

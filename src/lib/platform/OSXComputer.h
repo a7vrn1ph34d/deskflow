@@ -123,9 +123,20 @@ private:
   // fork: continuous (trackpad) scroll in v120 units, see the .mm
   bool onScrollEvent(CGEventRef event);
   // fork: trackpad touches -> kMsgDTouchFrame (see deskflow/TouchFrame.h)
-  void onGestureEvent(CGEventRef event);
+  void startTouchCapture();
+  void stopTouchCapture();
   void sendTouchFrame(bool atStart) const;
   void resetTouches();
+
+public:
+  //! fork: one MultitouchSupport contact frame (called on its thread).
+  //! Positions normalized, origin bottom-left; size in 1/100 mm.
+  void onTouchContacts(
+      int count, const int32_t *ids, const bool *touching, const float *xs, const float *ys, int widthMm100,
+      int heightMm100
+  );
+
+private:
 
   void constructMouseButtonEventMap();
 
@@ -235,12 +246,13 @@ private:
   double m_scrollRemX = 0.0;
   double m_scrollRemY = 0.0;
 
-  // fork: trackpad touch forwarding state (slots 0..4). Identities are
-  // retained NSTouch.identity objects; positions are normalized, origin
-  // top-left. Fingers go to the client only once two or more of them have
-  // moved m_touchStartMm, so taps (handled by macOS as clicks) never turn
-  // into taps on the client's touchpad.
-  std::array<const void *, 5> m_touchIdentity{};
+  // fork: trackpad touch forwarding state (slots 0..4), fed by
+  // MultitouchSupport. Slots hold MT finger identifiers (-1 = free);
+  // positions are normalized, origin top-left. Fingers go to the client only
+  // once two or more of them have moved 2 mm, so taps (handled by macOS as
+  // clicks) never turn into taps on the client's touchpad.
+  std::array<int32_t, 5> m_touchFingerId{-1, -1, -1, -1, -1};
+  const void *m_mtDevices = nullptr; // CFArrayRef from MTDeviceCreateList
   std::array<bool, 5> m_touchDown{};
   std::array<double, 5> m_touchX{};
   std::array<double, 5> m_touchY{};
