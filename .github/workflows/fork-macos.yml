@@ -84,7 +84,8 @@ jobs:
           set -euo pipefail
           DMG=$(ls build/deskflow[-_]*.dmg)
           MNT=$(mktemp -d)
-          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG"
+          # the DMG carries a licence agreement: page it to nowhere and answer "Y"
+          { yes || true; } | PAGER=true hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG" >/dev/null
           APP="$MNT/Deskflow.app"
           # grep the binary directly: "strings | grep -q" dies of SIGPIPE under pipefail
           grep -aq "could not mark socket low latency" "$APP/Contents/MacOS/deskflow-core"
