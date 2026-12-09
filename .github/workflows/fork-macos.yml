@@ -6,7 +6,8 @@ name: "Fork release (macOS arm64)"
 # Same steps as upstream's continuous-integration.yml for "macos-arm64"
 # (its install-dependencies and get-version actions, same Qt and CMake
 # flags), minus code signing and notarisation: there is no Developer ID
-# here, so macdeployqt signs ad hoc ("-"). macOS then treats every build as
+# here, so macdeployqt signs ad hoc ("-") and, since qos.2, without hardened
+# runtime (deploy/mac/deploy.cmake). macOS then treats every build as
 # a new app and asks for Accessibility / Input Monitoring again.
 #
 # Kept in its own file so rebasing onto upstream never conflicts here. The
@@ -27,7 +28,7 @@ concurrency:
 
 env:
   # Bump for every build meant to be installed; a published tag is never rebuilt.
-  FORK_RELEASE: "1.27.0-qos.1"
+  FORK_RELEASE: "1.27.0-qos.2"
 
 jobs:
   macos-arm64:
@@ -91,6 +92,11 @@ jobs:
           grep -aq "could not mark socket low latency" "$APP/Contents/MacOS/deskflow-core"
           codesign --verify --deep --strict "$APP"
           codesign -dv "$APP" 2>&1 | grep -E "Identifier|Signature|TeamIdentifier"
+          # launch both binaries: dyld loads every bundled Qt framework before
+          # --version is handled, so a signature/library-validation problem
+          # (qos.1 died at launch) fails here instead of on the Mac
+          "$APP/Contents/MacOS/Deskflow" --version
+          "$APP/Contents/MacOS/deskflow-core" --version
           hdiutil detach "$MNT"
 
       - name: Upload workflow artifact
