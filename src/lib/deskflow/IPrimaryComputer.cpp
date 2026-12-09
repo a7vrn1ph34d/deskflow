@@ -7,6 +7,7 @@
 
 #include "deskflow/IPrimaryComputer.h"
 
+#include <algorithm>
 #include <cstdlib>
 
 //
@@ -55,6 +56,24 @@ IPrimaryComputer::WheelInfo *IPrimaryComputer::WheelInfo::alloc(int32_t xDelta, 
   auto *info = (WheelInfo *)malloc(sizeof(WheelInfo));
   info->m_xDelta = xDelta;
   info->m_yDelta = yDelta;
+  return info;
+}
+
+//
+// IPrimaryComputer::TouchInfo (fork)
+//
+
+IPrimaryComputer::TouchInfo *IPrimaryComputer::TouchInfo::alloc(
+    uint16_t widthMm100, uint16_t heightMm100, const uint32_t *fingers, uint8_t count
+)
+{
+  auto *info = (TouchInfo *)malloc(sizeof(TouchInfo));
+  info->m_widthMm100 = widthMm100;
+  info->m_heightMm100 = heightMm100;
+  info->m_count = std::min<uint8_t>(count, 8);
+  for (uint8_t i = 0; i < info->m_count; ++i) {
+    info->m_fingers[i] = fingers[i];
+  }
   return info;
 }
 

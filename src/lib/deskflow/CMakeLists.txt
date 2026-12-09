@@ -71,6 +71,7 @@ add_library(${lib_name} STATIC ${PLATFORM_CODE}
   PlatformComputer.h
   ProtocolTypes.cpp
   ProtocolTypes.h
+  TouchFrame.h
   ProtocolUtil.cpp
   ProtocolUtil.h
   ServerApp.cpp

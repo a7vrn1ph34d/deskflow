@@ -91,6 +91,13 @@ Server::Server(ServerConfig &config, PrimaryClient *primaryClient, deskflow::Com
     handleWheelEvent(e);
   });
   m_events->addHandler(
+      EventTypes::PrimaryComputerTrackpadWheel, m_primaryClient->getEventTarget(),
+      [this](const auto &e) { handleTrackpadWheelEvent(e); }
+  );
+  m_events->addHandler(EventTypes::PrimaryComputerTouch, m_primaryClient->getEventTarget(), [this](const auto &e) {
+    handleTouchEvent(e);
+  });
+  m_events->addHandler(
       EventTypes::PrimaryScreenSaverActivated, m_primaryClient->getEventTarget(),
       [this](const auto &) { onScreensaver(true); }
   );
@@ -162,6 +169,8 @@ Server::~Server()
   m_events->removeHandler(PrimaryComputerMotionOnPrimary, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryComputerMotionOnSecondary, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryComputerWheel, m_primaryClient->getEventTarget());
+  m_events->removeHandler(PrimaryComputerTrackpadWheel, m_primaryClient->getEventTarget());
+  m_events->removeHandler(PrimaryComputerTouch, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryScreenSaverActivated, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryScreenSaverDeactivated, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryComputerFakeInputBegin, m_inputFilter);
@@ -1271,6 +1280,28 @@ void Server::handleWheelEvent(const Event &event)
 {
   const auto *info = static_cast<IPlatformComputer::WheelInfo *>(event.getData());
   onMouseWheel(info->m_xDelta, info->m_yDelta);
+}
+
+void Server::handleTrackpadWheelEvent(const Event &event)
+{
+  // fork: a client that replays touch frames scrolls from those (with the
+  // compositor's own touchpad scrolling and kinetics); sending the trackpad's
+  // scroll events too would scroll twice.
+  if (m_active != nullptr && m_active->isTouchCapable()) {
+    return;
+  }
+  handleWheelEvent(event);
+}
+
+void Server::handleTouchEvent(const Event &event)
+{
+  // fork
+  if (m_active == nullptr || m_active == m_primaryClient || !m_active->isTouchCapable()) {
+    return;
+  }
+  const auto *info = static_cast<IPlatformComputer::TouchInfo *>(event.getData());
+  const std::vector<uint32_t> fingers(info->m_fingers, info->m_fingers + info->m_count);
+  m_active->touchFrame(info->m_widthMm100, info->m_heightMm100, fingers);
 }
 
 void Server::handleSwitchWaitTimeout()

@@ -152,6 +152,8 @@ elseif(UNIX)
       EiEventQueueBuffer.h
       EiKeyState.cpp
       EiKeyState.h
+      UinputTouchpad.cpp
+      UinputTouchpad.h
     )
     # The Portal sources also require EI.
     if(LIBPORTAL_FOUND)

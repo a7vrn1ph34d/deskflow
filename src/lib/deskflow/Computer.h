@@ -14,6 +14,7 @@
 #include "deskflow/OptionTypes.h"
 
 #include <string>
+#include <vector>
 
 class IClipboard;
 class IPlatformComputer;
@@ -163,6 +164,9 @@ public:
   Each wheel click should generate a delta of +/-120.
   */
   void mouseWheel(int32_t xDelta, int32_t yDelta) const;
+  //! fork: see ISecondaryComputer::fakeTouchFrame
+  void touchFrame(uint16_t widthMm100, uint16_t heightMm100, const std::vector<uint32_t> &fingers) const;
+  bool canFakeTouch() const;
 
   //! Notify of options changes
   /*!

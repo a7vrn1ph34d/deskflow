@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "platform/UinputTouchpad.h"
 #include "deskflow/IComputer.h"
 #include "deskflow/PlatformComputer.h"
 #ifdef HAVE_LIBPORTAL_SHORTCUTS
@@ -14,6 +15,7 @@
 #endif
 #include "platform/XDGPowerManager.h"
 
+#include <memory>
 #include <bitset>
 #include <climits>
 #include <libei.h>
@@ -68,6 +70,8 @@ public:
   void fakeMouseMove(std::int32_t x, std::int32_t y) override;
   void fakeMouseRelativeMove(std::int32_t dx, std::int32_t dy) const override;
   void fakeMouseWheel(ScrollDelta delta) const override;
+  bool canFakeTouch() const override;
+  void fakeTouchFrame(uint16_t widthMm100, uint16_t heightMm100, const std::vector<uint32_t> &fingers) const override;
   void fakeKey(std::uint32_t keycode, bool isDown) const;
 
   // IPlatformComputer overrides
@@ -162,6 +166,8 @@ private:
   ei *m_ei = nullptr;
   ei_seat *m_eiSeat = nullptr;
   ei_device *m_eiPointer = nullptr;
+  // fork: virtual touchpad for trackpad gestures (secondary only)
+  mutable std::unique_ptr<deskflow::UinputTouchpad> m_touchpad;
   ei_device *m_eiKeyboard = nullptr;
   ei_device *m_eiAbs = nullptr;
 

@@ -18,6 +18,7 @@
 
 #include <climits>
 #include <string>
+#include <vector>
 
 class Event;
 class EventQueueTimer;
@@ -185,6 +186,10 @@ public:
   void mouseMove(int32_t xAbs, int32_t yAbs) override;
   void mouseRelativeMove(int32_t xRel, int32_t yRel) override;
   void mouseWheel(int32_t xDelta, int32_t yDelta) override;
+  //! fork: replay a trackpad touch frame from the server (kMsgDTouchFrame)
+  void touchFrame(uint16_t widthMm100, uint16_t heightMm100, const std::vector<uint32_t> &fingers);
+  //! fork: true if this client can replay touch frames (sends kMsgCTouchCapable)
+  bool canFakeTouch() const;
   void screensaver(bool activate) override;
   void resetOptions() override;
   void setOptions(const OptionsList &options) override;

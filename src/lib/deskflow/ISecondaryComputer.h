@@ -12,6 +12,9 @@
 #include "common/Settings.h"
 #include "deskflow/MouseTypes.h"
 
+#include <cstdint>
+#include <vector>
+
 //! Secondary comptuer interface
 /*!
 This interface defines the methods common to all platform dependent
@@ -56,6 +59,17 @@ public:
    * @param delta the raw delta to fake
    */
   virtual void fakeMouseWheel(ScrollDelta delta) const = 0;
+
+  //! fork: true if this computer can replay trackpad touch frames (kMsgDTouchFrame)
+  virtual bool canFakeTouch() const
+  {
+    return false;
+  }
+  //! fork: replay one trackpad touch frame; an empty frame lifts all fingers
+  virtual void fakeTouchFrame(uint16_t /*widthMm100*/, uint16_t /*heightMm100*/, const std::vector<uint32_t> & /*fingers*/) const
+  {
+    // not supported
+  }
 
   /**
    * @brief Applies any scroll modfifers to the provided delta, This should only be done inside the subclasses

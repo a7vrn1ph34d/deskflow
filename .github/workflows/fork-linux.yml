@@ -22,7 +22,7 @@ concurrency:
 
 env:
   # Bump for every build meant to be installed; a published tag is never rebuilt.
-  FORK_LINUX_RELEASE: "1.27.0-qos.4"
+  FORK_LINUX_RELEASE: "1.27.0-qos.5"
 
 jobs:
   ubuntu-x86_64:

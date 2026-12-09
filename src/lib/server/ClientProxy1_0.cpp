@@ -179,8 +179,23 @@ bool ClientProxy1_0::parseMessage(const uint8_t *code)
     return recvGrabClipboard();
   } else if (memcmp(code, kMsgDClipboard, 4) == 0) {
     return recvClipboard();
+  } else if (memcmp(code, kMsgCTouchCapable, 4) == 0) {
+    // fork: the client replays trackpad touch frames (kMsgDTouchFrame)
+    LOG_INFO("client \"%s\" replays trackpad gestures", getName().c_str());
+    m_touchCapable = true;
+    return true;
   }
   return false;
+}
+
+void ClientProxy1_0::touchFrame(uint16_t widthMm100, uint16_t heightMm100, const std::vector<uint32_t> &fingers)
+{
+  // fork
+  if (!m_touchCapable) {
+    return;
+  }
+  LOG_VERBOSE("send touch frame to \"%s\" fingers=%zu", getName().c_str(), fingers.size());
+  ProtocolUtil::writef(getStream(), kMsgDTouchFrame, widthMm100, heightMm100, &fingers);
 }
 
 void ClientProxy1_0::handleDisconnect()

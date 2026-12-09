@@ -32,8 +32,12 @@
 #include "platform/OSXMediaKeySupport.h"
 #include "platform/OSXPasteboardPeeker.h"
 #include "platform/OSXScreenSaver.h"
+#include "deskflow/TouchFrame.h"
 
 #include <AppKit/NSEvent.h>
+#include <AppKit/NSTouch.h>
+#include <algorithm>
+#include <cmath>
 #include <AvailabilityMacros.h>
 #include <IOKit/hidsystem/event_status_driver.h>
 #include <dispatch/dispatch.h>
@@ -1059,6 +1063,10 @@ bool OSXComputer::onScrollEvent(CGEventRef event)
   // point, already accelerated by macOS, momentum phase included) and send it in
   // v120 units, carrying the rounding remainder over to the next event.
   // Discrete wheel events keep the upstream behaviour.
+  // fork: trackpad scrolling has a scroll or momentum phase; mice never do.
+  // The server drops it for clients that replay touch frames instead.
+  const bool trackpad = CGEventGetIntegerValueField(event, kCGScrollWheelEventScrollPhase) != 0 ||
+                        CGEventGetIntegerValueField(event, kCGScrollWheelEventMomentumPhase) != 0;
   if (CGEventGetIntegerValueField(event, kCGScrollWheelEventIsContinuous) == 0) {
     m_scrollRemX = m_scrollRemY = 0.0;
     return onMouseWheel(
@@ -1078,7 +1086,135 @@ bool OSXComputer::onScrollEvent(CGEventRef event)
   if (x == 0 && y == 0) {
     return true;
   }
+  if (trackpad) {
+    LOG_VERBOSE("event: trackpad wheel delta=%+d,%+d", x, y);
+    sendEvent(EventTypes::PrimaryComputerTrackpadWheel, WheelInfo::alloc(x, y));
+    return true;
+  }
   return onMouseWheel(x, y);
+}
+
+void OSXComputer::onGestureEvent(CGEventRef event)
+{
+  using deskflow::touch::kMaxFingers;
+  if (m_isOnComputer || !m_isPrimary) {
+    resetTouches();
+    return;
+  }
+  @autoreleasepool {
+    NSEvent *ns = [NSEvent eventWithCGEvent:event];
+    if (ns == nil || ns.type != NSEventTypeGesture) {
+      return;
+    }
+    std::array<bool, kMaxFingers> seen{};
+    for (NSTouch *t in [ns touchesMatchingPhase:NSTouchPhaseTouching inView:nil]) {
+      if (t.type != NSTouchTypeIndirect) {
+        continue;
+      }
+      int slot = -1;
+      for (int i = 0; i < kMaxFingers && slot < 0; ++i) {
+        if (m_touchIdentity[i] != nullptr && [(__bridge id)m_touchIdentity[i] isEqual:t.identity]) {
+          slot = i;
+        }
+      }
+      for (int i = 0; i < kMaxFingers && slot < 0; ++i) {
+        if (m_touchIdentity[i] == nullptr) {
+          m_touchIdentity[i] = CFBridgingRetain(t.identity);
+          m_touchStartValid[i] = false;
+          slot = i;
+        }
+      }
+      if (slot < 0) {
+        continue;
+      }
+      seen[slot] = true;
+      m_touchX[slot] = t.normalizedPosition.x;
+      m_touchY[slot] = 1.0 - t.normalizedPosition.y;
+      // deviceSize is in points (1/72 inch)
+      m_touchWidthMm = t.deviceSize.width * 25.4 / 72.0;
+      m_touchHeightMm = t.deviceSize.height * 25.4 / 72.0;
+    }
+    int count = 0;
+    for (int i = 0; i < kMaxFingers; ++i) {
+      if (!seen[i] && m_touchIdentity[i] != nullptr) {
+        CFRelease(m_touchIdentity[i]);
+        m_touchIdentity[i] = nullptr;
+        m_touchStartValid[i] = false;
+      }
+      m_touchDown[i] = seen[i];
+      count += seen[i] ? 1 : 0;
+    }
+
+    if (count < 2) {
+      if (m_touchActive) {
+        m_touchDown.fill(false);
+        sendTouchFrame(false);
+        m_touchActive = false;
+      }
+      m_touchStartValid.fill(false);
+      return;
+    }
+
+    double moved = 0.0;
+    for (int i = 0; i < kMaxFingers; ++i) {
+      if (!seen[i]) {
+        continue;
+      }
+      if (!m_touchStartValid[i]) {
+        m_touchStartValid[i] = true;
+        m_touchStartX[i] = m_touchX[i];
+        m_touchStartY[i] = m_touchY[i];
+      }
+      moved = std::max(
+          moved, std::hypot(
+                     (m_touchX[i] - m_touchStartX[i]) * m_touchWidthMm, (m_touchY[i] - m_touchStartY[i]) * m_touchHeightMm
+                 )
+      );
+    }
+    if (!m_touchActive) {
+      // 2 mm: more than libinput's tap motion threshold (1.3 mm), so the client
+      // never sees a tap: put the fingers down where they landed, then move.
+      static const double s_touchStartMm = 2.0;
+      if (moved < s_touchStartMm) {
+        return;
+      }
+      m_touchActive = true;
+      sendTouchFrame(true);
+    }
+    sendTouchFrame(false);
+  }
+}
+
+void OSXComputer::sendTouchFrame(bool atStart) const
+{
+  using namespace deskflow::touch;
+  std::array<uint32_t, kMaxFingers> fingers{};
+  uint8_t count = 0;
+  for (int i = 0; i < kMaxFingers; ++i) {
+    if (!m_touchDown[i]) {
+      continue;
+    }
+    fingers[count++] = atStart ? pack(i, m_touchStartX[i], m_touchStartY[i]) : pack(i, m_touchX[i], m_touchY[i]);
+  }
+  const auto mm100 = [](double mm) { return static_cast<uint16_t>(std::clamp(mm * 100.0, 0.0, 32767.0)); };
+  LOG_VERBOSE("event: touch frame fingers=%d", count);
+  sendEvent(
+      EventTypes::PrimaryComputerTouch,
+      TouchInfo::alloc(mm100(m_touchWidthMm), mm100(m_touchHeightMm), fingers.data(), count)
+  );
+}
+
+void OSXComputer::resetTouches()
+{
+  for (auto &identity : m_touchIdentity) {
+    if (identity != nullptr) {
+      CFRelease(identity);
+      identity = nullptr;
+    }
+  }
+  m_touchDown.fill(false);
+  m_touchStartValid.fill(false);
+  m_touchActive = false;
 }
 
 bool OSXComputer::onMouseWheel(int32_t xDelta, int32_t yDelta) const
@@ -1752,6 +1888,12 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
   case NX_NULLEVENT:
     break;
   default:
+    // fork: trackpad touches (swallowed below when off-computer, as before).
+    // Not a case label: NSEventTypeGesture is not a CGEventType value.
+    if (static_cast<uint32_t>(type) == static_cast<uint32_t>(NSEventTypeGesture)) {
+      computer->onGestureEvent(event);
+      break;
+    }
     if (type == NX_SYSDEFINED) {
       if (isMediaKeyEvent(event)) {
         LOG_VERBOSE("detected media key event");

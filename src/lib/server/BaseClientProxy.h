@@ -9,6 +9,9 @@
 
 #include "deskflow/IClient.h"
 
+#include <cstdint>
+#include <vector>
+
 namespace deskflow {
 class IStream;
 }
@@ -79,6 +82,17 @@ public:
   virtual void sendDragInfo(uint32_t fileCount, const char *info, size_t size) = 0;
   virtual void fileChunkSending(uint8_t mark, char *data, size_t dataSize) = 0;
   virtual std::string getSecureInputApp() const = 0;
+
+  //! fork: replay a trackpad touch frame on the client (kMsgDTouchFrame)
+  virtual void touchFrame(uint16_t /*widthMm100*/, uint16_t /*heightMm100*/, const std::vector<uint32_t> & /*fingers*/)
+  {
+    // only clients that sent kMsgCTouchCapable handle these
+  }
+  //! fork: true once the client sent kMsgCTouchCapable
+  virtual bool isTouchCapable() const
+  {
+    return false;
+  }
   virtual void secureInputNotification(const std::string &app) const = 0;
   std::string getName() const override;
   virtual deskflow::IStream *getStream() const = 0;

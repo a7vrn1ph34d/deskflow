@@ -53,6 +53,11 @@ public:
   void sendDragInfo(uint32_t fileCount, const char *info, size_t size) override;
   void fileChunkSending(uint8_t mark, char *data, size_t dataSize) override;
   std::string getSecureInputApp() const override;
+  void touchFrame(uint16_t widthMm100, uint16_t heightMm100, const std::vector<uint32_t> &fingers) override;
+  bool isTouchCapable() const override
+  {
+    return m_touchCapable;
+  }
   void secureInputNotification(const std::string &app) const override;
 
 protected:
@@ -100,4 +105,5 @@ private:
   EventQueueTimer *m_heartbeatTimer = nullptr;
   MessageParser m_parser = &ClientProxy1_0::parseHandshakeMessage;
   IEventQueue *m_events;
+  bool m_touchCapable = false; // fork: client sent kMsgCTouchCapable
 };

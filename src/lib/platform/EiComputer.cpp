@@ -389,6 +389,26 @@ void EiComputer::fakeMouseWheel(ScrollDelta delta) const
   ei_device_frame(m_eiPointer, ei_now(m_ei));
 }
 
+bool EiComputer::canFakeTouch() const
+{
+  // fork
+  if (m_isPrimary) {
+    return false;
+  }
+  if (!m_touchpad) {
+    m_touchpad = std::make_unique<deskflow::UinputTouchpad>();
+  }
+  return m_touchpad->isAvailable();
+}
+
+void EiComputer::fakeTouchFrame(uint16_t widthMm100, uint16_t heightMm100, const std::vector<uint32_t> &fingers) const
+{
+  // fork
+  if (canFakeTouch()) {
+    m_touchpad->frame(widthMm100, heightMm100, fingers);
+  }
+}
+
 void EiComputer::fakeKey(uint32_t keycode, bool isDown) const
 {
   if (!m_eiKeyboard)

@@ -19,6 +19,7 @@
 #include <mach/mach_interface.h>
 #include <mach/mach_port.h>
 
+#include <array>
 #include <bitset>
 #include <map>
 #include <memory>
@@ -121,6 +122,10 @@ private:
   bool onMouseWheel(int32_t xDelta, int32_t yDelta) const;
   // fork: continuous (trackpad) scroll in v120 units, see the .mm
   bool onScrollEvent(CGEventRef event);
+  // fork: trackpad touches -> kMsgDTouchFrame (see deskflow/TouchFrame.h)
+  void onGestureEvent(CGEventRef event);
+  void sendTouchFrame(bool atStart) const;
+  void resetTouches();
 
   void constructMouseButtonEventMap();
 
@@ -229,6 +234,22 @@ private:
   // fork: sub-notch remainder of continuous scrolling (v120 units)
   double m_scrollRemX = 0.0;
   double m_scrollRemY = 0.0;
+
+  // fork: trackpad touch forwarding state (slots 0..4). Identities are
+  // retained NSTouch.identity objects; positions are normalized, origin
+  // top-left. Fingers go to the client only once two or more of them have
+  // moved m_touchStartMm, so taps (handled by macOS as clicks) never turn
+  // into taps on the client's touchpad.
+  std::array<const void *, 5> m_touchIdentity{};
+  std::array<bool, 5> m_touchDown{};
+  std::array<double, 5> m_touchX{};
+  std::array<double, 5> m_touchY{};
+  std::array<bool, 5> m_touchStartValid{};
+  std::array<double, 5> m_touchStartX{};
+  std::array<double, 5> m_touchStartY{};
+  double m_touchWidthMm = 0.0;
+  double m_touchHeightMm = 0.0;
+  bool m_touchActive = false;
 
   // the display
   CGDirectDisplayID m_displayID;

@@ -270,6 +270,19 @@ void Computer::mouseWheel(int32_t xDelta, int32_t yDelta) const
   m_computer->fakeMouseWheel({xDelta, yDelta});
 }
 
+void Computer::touchFrame(uint16_t widthMm100, uint16_t heightMm100, const std::vector<uint32_t> &fingers) const
+{
+  // fork
+  assert(!m_isPrimary);
+  m_computer->fakeTouchFrame(widthMm100, heightMm100, fingers);
+}
+
+bool Computer::canFakeTouch() const
+{
+  // fork
+  return !m_isPrimary && m_computer->canFakeTouch();
+}
+
 void Computer::resetOptions()
 {
   // reset options

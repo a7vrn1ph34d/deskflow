@@ -57,6 +57,18 @@ public:
     int32_t m_xDelta;
     int32_t m_yDelta;
   };
+  //! fork: trackpad touch frame event data (see deskflow/TouchFrame.h)
+  class TouchInfo
+  {
+  public:
+    static TouchInfo *alloc(uint16_t widthMm100, uint16_t heightMm100, const uint32_t *fingers, uint8_t count);
+
+  public:
+    uint16_t m_widthMm100;
+    uint16_t m_heightMm100;
+    uint8_t m_count;
+    uint32_t m_fingers[8];
+  };
   //! Hot key event data
   class HotKeyInfo
   {

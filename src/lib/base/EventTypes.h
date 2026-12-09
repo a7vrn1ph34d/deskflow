@@ -184,6 +184,13 @@ enum class EventTypes : uint32_t
   /// This event is sent when mouse wheel is rotated. Event data is a pointer to WheelInfo.
   PrimaryComputerWheel,
 
+  /// fork: scrolling from a trackpad (macOS). Event data is a pointer to WheelInfo.
+  /// The server drops it for clients that replay touch frames, else treats it like PrimaryComputerWheel.
+  PrimaryComputerTrackpadWheel,
+
+  /// fork: multi-finger trackpad touch frame. Event data is a pointer to TouchInfo.
+  PrimaryComputerTouch,
+
   /// This event is sent when screensaver is activated.
   PrimaryScreenSaverActivated,
 

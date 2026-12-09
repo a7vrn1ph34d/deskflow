@@ -229,6 +229,10 @@ ServerProxy::ConnectionResult ServerProxy::parseMessage(const uint8_t *code)
     mouseWheel();
   }
 
+  else if (memcmp(code, kMsgDTouchFrame, 4) == 0) {
+    touchFrame();
+  }
+
   else if (memcmp(code, kMsgDKeyDown1_1, 4) == 0) {
     uint16_t id = 0;
     uint16_t mask = 0;
@@ -726,6 +730,21 @@ void ServerProxy::mouseWheel()
   m_client->mouseWheel(xDelta, yDelta);
 }
 
+void ServerProxy::touchFrame()
+{
+  // fork: see kMsgDTouchFrame
+  flushCompressedMouse();
+  int16_t widthMm100;
+  int16_t heightMm100;
+  std::vector<uint32_t> fingers;
+  ProtocolUtil::readf(m_stream, kMsgDTouchFrame + 4, &widthMm100, &heightMm100, &fingers);
+  LOG_VERBOSE("recv touch frame fingers=%zu", fingers.size());
+  if (fingers.size() > 8) {
+    fingers.resize(8);
+  }
+  m_client->touchFrame(static_cast<uint16_t>(widthMm100), static_cast<uint16_t>(heightMm100), fingers);
+}
+
 void ServerProxy::screensaver()
 {
   // parse
@@ -802,6 +821,15 @@ void ServerProxy::queryInfo()
   m_client->getShape(info.m_x, info.m_y, info.m_w, info.m_h);
   m_client->getCursorPos(info.m_mx, info.m_my);
   sendInfo(info);
+
+  // fork: after the first kMsgDInfo the server parses normal messages, so
+  // announce that we replay trackpad touch frames. Upstream servers do not
+  // know this message, so only send it when we can actually replay them.
+  if (!m_sentTouchCapable && m_client->canFakeTouch()) {
+    m_sentTouchCapable = true;
+    LOG_INFO("announcing trackpad gesture support to the server");
+    ProtocolUtil::writef(m_stream, kMsgCTouchCapable);
+  }
 }
 
 void ServerProxy::infoAcknowledgment()

@@ -899,6 +899,38 @@ extern const char *const kMsgDMouseWheel;
  */
 extern const char *const kMsgDMouseWheel1_0;
 
+/**
+ * @brief Trackpad touch frame (fork-only, not in upstream Deskflow)
+ *
+ * **Message Code**: `"DTCH"`
+ * **Direction**: Primary → Secondary
+ * **Format**: `"DTCH%2i%2i%4I"`
+ * **Parameters**:
+ * - `$1`: trackpad width in 1/100 mm
+ * - `$2`: trackpad height in 1/100 mm
+ * - `$3`: fingers touching, packed by deskflow::touch::pack (slot, x, y);
+ *         empty when all fingers are lifted
+ *
+ * Sent only to clients that sent kMsgCTouchCapable, and only while two or
+ * more fingers are on the primary's trackpad and have moved (see
+ * OSXComputer::onGestureEvent). The client replays it on a virtual touchpad
+ * so the compositor handles scrolling, pinch and swipes natively.
+ */
+extern const char *const kMsgDTouchFrame;
+
+/**
+ * @brief Client can replay trackpad touch frames (fork-only)
+ *
+ * **Message Code**: `"CTCH"`
+ * **Direction**: Secondary → Primary
+ * **Format**: `"CTCH"`
+ *
+ * Sent once after the client's first kMsgDInfo. A server that has seen it
+ * sends kMsgDTouchFrame for multi-finger trackpad input instead of turning
+ * trackpad scrolling into wheel events. Upstream servers do not know it.
+ */
+extern const char *const kMsgCTouchCapable;
+
 /** @} */ // end of protocol_mouse group
 
 /**

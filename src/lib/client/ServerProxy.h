@@ -102,6 +102,7 @@ private:
   void mouseMove();
   void mouseRelativeMove();
   void mouseWheel();
+  void touchFrame(); // fork
   void screensaver();
   void resetOptions();
   void setOptions();
@@ -112,6 +113,7 @@ private:
   using MessageParser = ConnectionResult (ServerProxy::*)(const uint8_t *);
 
   Client *m_client = nullptr;
+  bool m_sentTouchCapable = false; // fork: kMsgCTouchCapable sent
   deskflow::IStream *m_stream = nullptr;
 
   uint32_t m_seqNum = 0;

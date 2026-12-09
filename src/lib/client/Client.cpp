@@ -235,6 +235,11 @@ bool Client::leave()
   }
   m_active = false;
 
+  // fork: lift any fingers still down on the virtual touchpad
+  if (m_computer->canFakeTouch()) {
+    m_computer->touchFrame(0, 0, {});
+  }
+
   m_computer->leave();
 
   if (m_enableClipboard) {
@@ -301,6 +306,18 @@ void Client::mouseMove(int32_t x, int32_t y)
 void Client::mouseRelativeMove(int32_t dx, int32_t dy)
 {
   m_computer->mouseRelativeMove(dx, dy);
+}
+
+void Client::touchFrame(uint16_t widthMm100, uint16_t heightMm100, const std::vector<uint32_t> &fingers)
+{
+  // fork
+  m_computer->touchFrame(widthMm100, heightMm100, fingers);
+}
+
+bool Client::canFakeTouch() const
+{
+  // fork
+  return m_computer->canFakeTouch();
 }
 
 void Client::mouseWheel(int32_t xDelta, int32_t yDelta)
