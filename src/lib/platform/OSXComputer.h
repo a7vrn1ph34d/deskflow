@@ -263,6 +263,22 @@ private:
   double m_touchHeightMm = 0.0;
   bool m_touchActive = false;
 
+  // fork: macOS accessibility zoom gesture, recognised for the client
+  // (kMsgDScreenZoom): three-finger double tap toggles zoom; double tap and
+  // keep the fingers down, then drag up/down to zoom in/out. A touch session
+  // runs from the first finger down to the last finger up.
+  void trackZoomGesture(int fingerCount, double moved);
+  void sendScreenZoom(uint8_t action, double ratio) const;
+  bool m_zoomInSession = false;
+  double m_zoomSessionStart = 0.0;
+  int m_zoomSessionMaxFingers = 0;
+  double m_zoomSessionMoved = 0.0;
+  double m_zoomLastTapEnd = -1.0;
+  bool m_zoomArmed = false;    // this session started right after a three-finger tap
+  bool m_zoomDragging = false;
+  double m_zoomStartY = -1.0;  // finger centroid (mm) once three fingers were down
+  double m_zoomLastRatio = 1.0;
+
   // the display
   CGDirectDisplayID m_displayID;
 

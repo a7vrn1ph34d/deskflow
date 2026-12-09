@@ -277,6 +277,13 @@ void Computer::touchFrame(uint16_t widthMm100, uint16_t heightMm100, const std::
   m_computer->fakeTouchFrame(widthMm100, heightMm100, fingers);
 }
 
+void Computer::screenZoom(uint8_t action, int32_t ratioMilli) const
+{
+  // fork
+  assert(!m_isPrimary);
+  m_computer->fakeScreenZoom(action, ratioMilli);
+}
+
 bool Computer::canFakeTouch() const
 {
   // fork

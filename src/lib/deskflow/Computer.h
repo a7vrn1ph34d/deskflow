@@ -167,6 +167,8 @@ public:
   //! fork: see ISecondaryComputer::fakeTouchFrame
   void touchFrame(uint16_t widthMm100, uint16_t heightMm100, const std::vector<uint32_t> &fingers) const;
   bool canFakeTouch() const;
+  //! fork: see ISecondaryComputer::fakeScreenZoom
+  void screenZoom(uint8_t action, int32_t ratioMilli) const;
 
   //! Notify of options changes
   /*!

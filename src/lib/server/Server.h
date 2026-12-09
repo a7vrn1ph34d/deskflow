@@ -317,6 +317,7 @@ private:
   void handleWheelEvent(const Event &event);
   void handleTrackpadWheelEvent(const Event &event); // fork
   void handleTouchEvent(const Event &event);         // fork
+  void handleScreenZoomEvent(const Event &event);    // fork
   void handleSwitchWaitTimeout();
   void handleClientDisconnected(BaseClientProxy *client);
   void handleClientCloseTimeout(BaseClientProxy *client);

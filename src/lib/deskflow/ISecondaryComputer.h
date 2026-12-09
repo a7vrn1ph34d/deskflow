@@ -65,6 +65,11 @@ public:
   {
     return false;
   }
+  //! fork: zoom the whole screen (kMsgDScreenZoom: 0 toggle, 1 drag, 2 drag end; ratio x 1000)
+  virtual void fakeScreenZoom(uint8_t /*action*/, int32_t /*ratioMilli*/) const
+  {
+    // not supported
+  }
   //! fork: replay one trackpad touch frame; an empty frame lifts all fingers
   virtual void fakeTouchFrame(uint16_t /*widthMm100*/, uint16_t /*heightMm100*/, const std::vector<uint32_t> & /*fingers*/) const
   {

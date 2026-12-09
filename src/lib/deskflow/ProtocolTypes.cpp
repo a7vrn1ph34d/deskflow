@@ -43,6 +43,7 @@ const char *const kMsgDMouseWheel = "DMWM%2i%2i";
 const char *const kMsgDMouseWheel1_0 = "DMWM%2i";
 const char *const kMsgDTouchFrame = "DTCH%2i%2i%4I"; // fork
 const char *const kMsgCTouchCapable = "CTCH";        // fork
+const char *const kMsgDScreenZoom = "DZOM%1i%4i";    // fork
 const char *const kMsgDClipboard = "DCLP%1i%4i%1i%s";
 const char *const kMsgDInfo = "DINF%2i%2i%2i%2i%2i%2i%2i";
 const char *const kMsgDSetOptions = "DSOP%4I";

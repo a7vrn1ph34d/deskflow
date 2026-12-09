@@ -69,6 +69,16 @@ public:
     uint8_t m_count;
     uint32_t m_fingers[8];
   };
+  //! fork: screen zoom event data (see kMsgDScreenZoom)
+  class ScreenZoomInfo
+  {
+  public:
+    static ScreenZoomInfo *alloc(uint8_t action, int32_t ratioMilli);
+
+  public:
+    uint8_t m_action;
+    int32_t m_ratioMilli;
+  };
   //! Hot key event data
   class HotKeyInfo
   {

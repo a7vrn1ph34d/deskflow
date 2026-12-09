@@ -931,6 +931,22 @@ extern const char *const kMsgDTouchFrame;
  */
 extern const char *const kMsgCTouchCapable;
 
+/**
+ * @brief Zoom the client's whole screen (fork-only)
+ *
+ * **Message Code**: `"DZOM"`
+ * **Direction**: Primary → Secondary
+ * **Format**: `"DZOM%1i%4i"`
+ * **Parameters**:
+ * - $1: action: 0 toggle zoom, 1 zoom drag (ratio), 2 zoom drag ended (ratio)
+ * - $2: ratio x 1000 since the drag started (> 1000 zooms in)
+ *
+ * The primary recognises macOS's accessibility zoom gesture (three-finger
+ * double tap; double tap and drag) while the cursor is on the client. Sent
+ * only to clients that sent kMsgCTouchCapable.
+ */
+extern const char *const kMsgDScreenZoom;
+
 /** @} */ // end of protocol_mouse group
 
 /**

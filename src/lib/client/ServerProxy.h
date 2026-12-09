@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <chrono>
+
 #include "common/Enums.h"
 #include "deskflow/ClipboardChunk.h"
 #include "deskflow/ClipboardTypes.h"
@@ -103,6 +105,7 @@ private:
   void mouseRelativeMove();
   void mouseWheel();
   void touchFrame(); // fork
+  void screenZoom(); // fork
   void screensaver();
   void resetOptions();
   void setOptions();
@@ -136,4 +139,5 @@ private:
   IEventQueue *m_events = nullptr;
   std::string m_clipboardDataCached;
   ClipboardChunkAssemblyState m_clipboardChunkState;
+  std::chrono::steady_clock::time_point m_clipboardRecvStart; // fork (diagnostics)
 };

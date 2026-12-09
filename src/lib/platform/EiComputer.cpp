@@ -409,6 +409,19 @@ void EiComputer::fakeTouchFrame(uint16_t widthMm100, uint16_t heightMm100, const
   }
 }
 
+void EiComputer::fakeScreenZoom(uint8_t action, int32_t ratioMilli) const
+{
+  // fork: GNOME's magnifier (the system-wide zoom), like macOS accessibility zoom
+  if (m_isPrimary) {
+    return;
+  }
+  if (action == 0) {
+    GnomeMagnifier::toggle();
+  } else {
+    GnomeMagnifier::drag(ratioMilli / 1000.0, action == 2);
+  }
+}
+
 void EiComputer::fakeKey(uint32_t keycode, bool isDown) const
 {
   if (!m_eiKeyboard)

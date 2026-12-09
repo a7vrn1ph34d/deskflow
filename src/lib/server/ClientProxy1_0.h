@@ -54,6 +54,7 @@ public:
   void fileChunkSending(uint8_t mark, char *data, size_t dataSize) override;
   std::string getSecureInputApp() const override;
   void touchFrame(uint16_t widthMm100, uint16_t heightMm100, const std::vector<uint32_t> &fingers) override;
+  void screenZoom(uint8_t action, int32_t ratioMilli) override;
   bool isTouchCapable() const override
   {
     return m_touchCapable;

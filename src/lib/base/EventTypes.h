@@ -191,6 +191,9 @@ enum class EventTypes : uint32_t
   /// fork: multi-finger trackpad touch frame. Event data is a pointer to TouchInfo.
   PrimaryComputerTouch,
 
+  /// fork: screen zoom gesture for the client. Event data is a pointer to ScreenZoomInfo.
+  PrimaryComputerScreenZoom,
+
   /// This event is sent when screensaver is activated.
   PrimaryScreenSaverActivated,
 

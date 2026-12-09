@@ -20,6 +20,7 @@
 #include "deskflow/StreamChunker.h"
 #include "io/IStream.h"
 
+#include <chrono>
 #include <cstring>
 
 //
@@ -76,6 +77,23 @@ void ServerProxy::setKeepAliveRate(double rate)
   resetKeepAliveAlarm();
 }
 
+namespace {
+// fork (diagnostics, always on): milliseconds since t
+int64_t msSince(std::chrono::steady_clock::time_point t)
+{
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count();
+}
+
+// fork (diagnostics): "text 12 B, html 0 B, bitmap 3145782 B"
+std::string clipboardFormats(const Clipboard &clipboard)
+{
+  using F = IClipboard::Format;
+  const auto size = [&](F f) { return clipboard.has(f) ? clipboard.get(f).size() : size_t{0}; };
+  return "text " + std::to_string(size(F::Text)) + " B, html " + std::to_string(size(F::HTML)) + " B, bitmap " +
+         std::to_string(size(F::Bitmap)) + " B";
+}
+} // namespace
+
 void ServerProxy::handleData()
 {
   // handle messages until there are no more.  first read message code.
@@ -91,6 +109,19 @@ void ServerProxy::handleData()
 
     // parse message
     LOG_VERBOSE("msg from server: %c%c%c%c", code[0], code[1], code[2], code[3]);
+    // fork (diagnostics, always on): input behind a slow message waits for it
+    const auto msgStart = std::chrono::steady_clock::now();
+    struct SlowMessageLog
+    {
+      const uint8_t *code;
+      std::chrono::steady_clock::time_point start;
+      ~SlowMessageLog()
+      {
+        if (const auto ms = msSince(start); ms >= 100) {
+          LOG_INFO("diag: message %c%c%c%c took %lld ms", code[0], code[1], code[2], code[3], (long long)ms);
+        }
+      }
+    } slowMessageLog{code, msgStart};
     try {
       switch ((this->*m_parser)(code)) {
         using enum ConnectionResult;
@@ -231,6 +262,10 @@ ServerProxy::ConnectionResult ServerProxy::parseMessage(const uint8_t *code)
 
   else if (memcmp(code, kMsgDTouchFrame, 4) == 0) {
     touchFrame();
+  }
+
+  else if (memcmp(code, kMsgDScreenZoom, 4) == 0) {
+    screenZoom();
   }
 
   else if (memcmp(code, kMsgDKeyDown1_1, 4) == 0) {
@@ -544,14 +579,20 @@ void ServerProxy::setClipboard()
 
   if (r == TransferState::Started) {
     size_t size = ClipboardChunk::getExpectedSize(m_clipboardChunkState);
-    LOG_DEBUG("receiving clipboard %d size=%zu", id, size);
+    LOG_INFO("diag: receiving clipboard %d size=%zu", id, size);
+    m_clipboardRecvStart = std::chrono::steady_clock::now();
   } else if (r == TransferState::Finished) {
-    LOG_DEBUG("received clipboard %d size=%zu", id, m_clipboardDataCached.size());
+    const auto received = msSince(m_clipboardRecvStart);
 
     // forward
     Clipboard clipboard;
     clipboard.unmarshall(m_clipboardDataCached, 0);
+    const auto applyStart = std::chrono::steady_clock::now();
     m_client->setClipboard(id, &clipboard);
+    LOG_INFO(
+        "diag: clipboard %d (%s) received in %lld ms, applied in %lld ms", id, clipboardFormats(clipboard).c_str(),
+        (long long)received, (long long)msSince(applyStart)
+    );
     m_clipboardDataCached.clear();
     m_clipboardDataCached.shrink_to_fit();
 
@@ -743,6 +784,16 @@ void ServerProxy::touchFrame()
     fingers.resize(8);
   }
   m_client->touchFrame(static_cast<uint16_t>(widthMm100), static_cast<uint16_t>(heightMm100), fingers);
+}
+
+void ServerProxy::screenZoom()
+{
+  // fork: see kMsgDScreenZoom
+  int8_t action;
+  int32_t ratioMilli;
+  ProtocolUtil::readf(m_stream, kMsgDScreenZoom + 4, &action, &ratioMilli);
+  LOG_DEBUG("recv screen zoom action=%d ratio=%d", action, ratioMilli);
+  m_client->screenZoom(static_cast<uint8_t>(action), ratioMilli);
 }
 
 void ServerProxy::screensaver()

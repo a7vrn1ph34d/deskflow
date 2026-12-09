@@ -314,6 +314,12 @@ void Client::touchFrame(uint16_t widthMm100, uint16_t heightMm100, const std::ve
   m_computer->touchFrame(widthMm100, heightMm100, fingers);
 }
 
+void Client::screenZoom(uint8_t action, int32_t ratioMilli)
+{
+  // fork
+  m_computer->screenZoom(action, ratioMilli);
+}
+
 bool Client::canFakeTouch() const
 {
   // fork

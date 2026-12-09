@@ -188,6 +188,8 @@ public:
   void mouseWheel(int32_t xDelta, int32_t yDelta) override;
   //! fork: replay a trackpad touch frame from the server (kMsgDTouchFrame)
   void touchFrame(uint16_t widthMm100, uint16_t heightMm100, const std::vector<uint32_t> &fingers);
+  //! fork: zoom the whole screen (kMsgDScreenZoom)
+  void screenZoom(uint8_t action, int32_t ratioMilli);
   //! fork: true if this client can replay touch frames (sends kMsgCTouchCapable)
   bool canFakeTouch() const;
   void screensaver(bool activate) override;

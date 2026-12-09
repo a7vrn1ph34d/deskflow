@@ -198,6 +198,16 @@ void ClientProxy1_0::touchFrame(uint16_t widthMm100, uint16_t heightMm100, const
   ProtocolUtil::writef(getStream(), kMsgDTouchFrame, widthMm100, heightMm100, &fingers);
 }
 
+void ClientProxy1_0::screenZoom(uint8_t action, int32_t ratioMilli)
+{
+  // fork
+  if (!m_touchCapable) {
+    return;
+  }
+  LOG_DEBUG("send screen zoom to \"%s\" action=%d ratio=%d", getName().c_str(), action, ratioMilli);
+  ProtocolUtil::writef(getStream(), kMsgDScreenZoom, action, ratioMilli);
+}
+
 void ClientProxy1_0::handleDisconnect()
 {
   LOG_DEBUG("client \"%s\" has disconnected", getName().c_str());

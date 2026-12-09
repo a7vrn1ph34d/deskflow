@@ -77,6 +77,15 @@ IPrimaryComputer::TouchInfo *IPrimaryComputer::TouchInfo::alloc(
   return info;
 }
 
+IPrimaryComputer::ScreenZoomInfo *IPrimaryComputer::ScreenZoomInfo::alloc(uint8_t action, int32_t ratioMilli)
+{
+  // fork
+  auto *info = (ScreenZoomInfo *)malloc(sizeof(ScreenZoomInfo));
+  info->m_action = action;
+  info->m_ratioMilli = ratioMilli;
+  return info;
+}
+
 //
 // IPrimaryComputer::HotKeyInfo
 //

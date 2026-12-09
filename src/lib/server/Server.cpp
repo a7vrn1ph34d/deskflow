@@ -98,6 +98,10 @@ Server::Server(ServerConfig &config, PrimaryClient *primaryClient, deskflow::Com
     handleTouchEvent(e);
   });
   m_events->addHandler(
+      EventTypes::PrimaryComputerScreenZoom, m_primaryClient->getEventTarget(),
+      [this](const auto &e) { handleScreenZoomEvent(e); }
+  );
+  m_events->addHandler(
       EventTypes::PrimaryScreenSaverActivated, m_primaryClient->getEventTarget(),
       [this](const auto &) { onScreensaver(true); }
   );
@@ -171,6 +175,7 @@ Server::~Server()
   m_events->removeHandler(PrimaryComputerWheel, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryComputerTrackpadWheel, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryComputerTouch, m_primaryClient->getEventTarget());
+  m_events->removeHandler(PrimaryComputerScreenZoom, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryScreenSaverActivated, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryScreenSaverDeactivated, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryComputerFakeInputBegin, m_inputFilter);
@@ -1304,6 +1309,16 @@ void Server::handleTouchEvent(const Event &event)
   m_active->touchFrame(info->m_widthMm100, info->m_heightMm100, fingers);
 }
 
+void Server::handleScreenZoomEvent(const Event &event)
+{
+  // fork
+  if (m_active == nullptr || m_active == m_primaryClient || !m_active->isTouchCapable()) {
+    return;
+  }
+  const auto *info = static_cast<IPlatformComputer::ScreenZoomInfo *>(event.getData());
+  m_active->screenZoom(info->m_action, info->m_ratioMilli);
+}
+
 void Server::handleSwitchWaitTimeout()
 {
   // ignore if mouse is locked to computer
@@ -1498,6 +1513,17 @@ void Server::onClipboardChanged(const BaseClientProxy *sender, ClipboardID id, u
 
   // got new data
   LOG_INFO("computer \"%s\" updated clipboard %d", clipboard.m_clipboardOwner.c_str(), id);
+  {
+    // fork (diagnostics, always on): what is sent on the next switch
+    using F = IClipboard::Format;
+    const auto size = [&](F f) {
+      return clipboard.m_clipboard.has(f) ? clipboard.m_clipboard.get(f).size() : size_t{0};
+    };
+    LOG_INFO(
+        "diag: clipboard %d is %zu B (text %zu, html %zu, bitmap %zu)", id, data.size(), size(F::Text),
+        size(F::HTML), size(F::Bitmap)
+    );
+  }
   clipboard.m_clipboardData = data;
 
   // tell all clients except the sender that the clipboard is dirty

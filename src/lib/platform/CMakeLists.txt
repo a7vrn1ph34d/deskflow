@@ -154,6 +154,8 @@ elseif(UNIX)
       EiKeyState.h
       UinputTouchpad.cpp
       UinputTouchpad.h
+      GnomeMagnifier.cpp
+      GnomeMagnifier.h
     )
     # The Portal sources also require EI.
     if(LIBPORTAL_FOUND)

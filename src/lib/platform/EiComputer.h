@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "platform/GnomeMagnifier.h"
 #include "platform/UinputTouchpad.h"
 #include "deskflow/IComputer.h"
 #include "deskflow/PlatformComputer.h"
@@ -72,6 +73,7 @@ public:
   void fakeMouseWheel(ScrollDelta delta) const override;
   bool canFakeTouch() const override;
   void fakeTouchFrame(uint16_t widthMm100, uint16_t heightMm100, const std::vector<uint32_t> &fingers) const override;
+  void fakeScreenZoom(uint8_t action, int32_t ratioMilli) const override;
   void fakeKey(std::uint32_t keycode, bool isDown) const;
 
   // IPlatformComputer overrides

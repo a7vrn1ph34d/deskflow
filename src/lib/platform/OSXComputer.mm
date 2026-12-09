@@ -38,6 +38,7 @@
 #include <AppKit/NSTouch.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <dlfcn.h>
 #include <AvailabilityMacros.h>
@@ -1250,6 +1251,10 @@ void OSXComputer::onTouchContacts(
     if (m_touchActive || m_touchFingerId[0] >= 0 || m_touchFingerId[1] >= 0) {
       resetTouches();
     }
+    m_zoomInSession = false;
+    m_zoomArmed = false;
+    m_zoomDragging = false;
+    m_zoomLastTapEnd = -1.0;
     return;
   }
   m_touchWidthMm = widthMm100 / 100.0;
@@ -1297,6 +1302,7 @@ void OSXComputer::onTouchContacts(
       m_touchActive = false;
     }
     m_touchStartValid.fill(false);
+    trackZoomGesture(fingerCount, 0.0);
     return;
   }
 
@@ -1316,6 +1322,10 @@ void OSXComputer::onTouchContacts(
                )
     );
   }
+  trackZoomGesture(fingerCount, moved);
+  if (m_zoomArmed) {
+    return; // a possible zoom gesture: the client must not see a swipe
+  }
   if (!m_touchActive) {
     // 2 mm: more than libinput's tap motion threshold (1.3 mm), so the client
     // never sees a tap: put the fingers down where they landed, then move.
@@ -1323,10 +1333,99 @@ void OSXComputer::onTouchContacts(
     if (moved < s_touchStartMm) {
       return;
     }
+    m_zoomSessionMoved = std::max(m_zoomSessionMoved, 100.0); // forwarded: not a tap
     m_touchActive = true;
     sendTouchFrame(true);
   }
   sendTouchFrame(false);
+}
+
+void OSXComputer::trackZoomGesture(int fingerCount, double moved)
+{
+  static const double s_tapMaxSeconds = 0.3;
+  static const double s_doubleTapGapSeconds = 0.4;
+  static const double s_tapMaxMoveMm = 2.0;
+  static const double s_mmPerDoubling = 20.0; // drag this far to double the zoom
+  const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+
+  if (fingerCount > 0 && !m_zoomInSession) {
+    m_zoomInSession = true;
+    m_zoomSessionStart = now;
+    m_zoomSessionMaxFingers = 0;
+    m_zoomSessionMoved = 0.0;
+    m_zoomArmed = m_zoomLastTapEnd >= 0.0 && now - m_zoomLastTapEnd < s_doubleTapGapSeconds;
+    m_zoomDragging = false;
+    m_zoomStartY = -1.0;
+    m_zoomLastRatio = 1.0;
+  }
+  if (!m_zoomInSession) {
+    return;
+  }
+  m_zoomSessionMaxFingers = std::max(m_zoomSessionMaxFingers, fingerCount);
+  m_zoomSessionMoved = std::max(m_zoomSessionMoved, moved);
+
+  if (fingerCount == 0) {
+    const bool tap = m_zoomSessionMaxFingers == 3 && now - m_zoomSessionStart < s_tapMaxSeconds &&
+                     m_zoomSessionMoved < s_tapMaxMoveMm;
+    if (m_zoomDragging) {
+      sendScreenZoom(2, m_zoomLastRatio);
+      m_zoomLastTapEnd = -1.0;
+    } else if (m_zoomArmed && tap) {
+      sendScreenZoom(0, 1.0);
+      m_zoomLastTapEnd = -1.0;
+    } else {
+      m_zoomLastTapEnd = tap ? now : -1.0;
+    }
+    m_zoomInSession = false;
+    m_zoomArmed = false;
+    m_zoomDragging = false;
+    return;
+  }
+  if (!m_zoomArmed) {
+    return;
+  }
+  // second touch: give up if it is clearly not three fingers
+  if (m_zoomSessionMaxFingers < 3 && moved >= s_tapMaxMoveMm) {
+    m_zoomArmed = false;
+    m_zoomLastTapEnd = -1.0;
+    return;
+  }
+  // follow the centroid only while all fingers of the gesture are down
+  if (fingerCount < 3 || fingerCount < m_zoomSessionMaxFingers) {
+    return;
+  }
+  double cy = 0.0;
+  int n = 0;
+  for (int i = 0; i < deskflow::touch::kMaxFingers; ++i) {
+    if (m_touchDown[i]) {
+      cy += m_touchY[i] * m_touchHeightMm;
+      ++n;
+    }
+  }
+  cy /= n;
+  if (m_zoomStartY < 0.0) {
+    m_zoomStartY = cy;
+    return;
+  }
+  if (!m_zoomDragging && std::abs(cy - m_zoomStartY) < s_tapMaxMoveMm) {
+    return;
+  }
+  m_zoomDragging = true;
+  // y grows downwards: dragging up zooms in
+  const double ratio = std::pow(2.0, (m_zoomStartY - cy) / s_mmPerDoubling);
+  if (std::abs(ratio / m_zoomLastRatio - 1.0) >= 0.01) {
+    m_zoomLastRatio = ratio;
+    sendScreenZoom(1, ratio);
+  }
+}
+
+void OSXComputer::sendScreenZoom(uint8_t action, double ratio) const
+{
+  LOG_DEBUG("event: screen zoom action=%d ratio=%.3f", action, ratio);
+  sendEvent(
+      EventTypes::PrimaryComputerScreenZoom,
+      ScreenZoomInfo::alloc(action, static_cast<int32_t>(std::lround(ratio * 1000.0)))
+  );
 }
 
 void OSXComputer::sendTouchFrame(bool atStart) const

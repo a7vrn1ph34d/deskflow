@@ -88,6 +88,11 @@ public:
   {
     // only clients that sent kMsgCTouchCapable handle these
   }
+  //! fork: zoom the client's screen (kMsgDScreenZoom)
+  virtual void screenZoom(uint8_t /*action*/, int32_t /*ratioMilli*/)
+  {
+    // only clients that sent kMsgCTouchCapable handle these
+  }
   //! fork: true once the client sent kMsgCTouchCapable
   virtual bool isTouchCapable() const
   {
