@@ -78,15 +78,19 @@ jobs:
           done
           exit 1
 
-      - name: Check the build has the QoS change
+      - name: Check the DMG's app (QoS change present, signature valid)
         if: steps.check.outputs.build == 'true'
         run: |
           set -euo pipefail
-          ls build/deskflow[-_]*.dmg
-          CORE=$(find build -path '*Deskflow.app/Contents/MacOS/deskflow-core' | head -1)
+          DMG=$(ls build/deskflow[-_]*.dmg)
+          MNT=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG"
+          APP="$MNT/Deskflow.app"
           # grep the binary directly: "strings | grep -q" dies of SIGPIPE under pipefail
-          grep -aq "could not mark socket low latency" "$CORE"
-          codesign --verify --deep --strict "$(dirname "$(dirname "$(dirname "$CORE")")")"
+          grep -aq "could not mark socket low latency" "$APP/Contents/MacOS/deskflow-core"
+          codesign --verify --deep --strict "$APP"
+          codesign -dv "$APP" 2>&1 | grep -E "Identifier|Signature|TeamIdentifier"
+          hdiutil detach "$MNT"
 
       - name: Upload workflow artifact
         if: steps.check.outputs.build == 'true'
