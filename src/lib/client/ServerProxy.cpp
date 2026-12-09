@@ -154,10 +154,37 @@ void ServerProxy::handleData()
   flushCompressedMouse();
 }
 
+bool ServerProxy::handleClipboardV2Message(const uint8_t *code)
+{
+  // fork: clipboard v2 (deskflow/ClipboardSync.h). The server answers
+  // kMsgCClipboardV2 and sends its clipboard right away, which can arrive
+  // before the handshake is complete, so both parsers call this first.
+  if (memcmp(code, kMsgCClipboardV2, 4) == 0) {
+    uint16_t version = 0;
+    ProtocolUtil::readf(m_stream, kMsgCClipboardV2 + 4, &version);
+    if (!m_clipboardSync) {
+      LOG_INFO("server syncs the clipboard in the background (v%d)", version);
+      m_clipboardSync = std::make_unique<ClipboardSync>(m_stream, "server");
+      m_clipboardSync->setItemHandler([this](ClipboardItemPtr item) { m_client->setClipboardItem(std::move(item)); });
+      m_client->onClipboardV2Enabled();
+    }
+    return true;
+  }
+  if (m_clipboardSync && ClipboardSync::isV2Message(code)) {
+    m_clipboardSync->setMaxBytes(m_client->getMaximumClipboardReceiveSizeBytes());
+    return m_clipboardSync->handleMessage(code);
+  }
+  return false;
+}
+
 ServerProxy::ConnectionResult ServerProxy::parseHandshakeMessage(const uint8_t *code)
 {
   using enum ConnectionResult;
   using enum deskflow::core::ConnectionRefusal;
+
+  if (handleClipboardV2Message(code)) {
+    return Okay;
+  }
 
   if (memcmp(code, kMsgQInfo, 4) == 0) {
     queryInfo();
@@ -249,6 +276,10 @@ ServerProxy::ConnectionResult ServerProxy::parseMessage(const uint8_t *code)
 {
   using enum ConnectionResult;
 
+  if (handleClipboardV2Message(code)) {
+    return Okay;
+  }
+
   if (memcmp(code, kMsgDMouseMove, 4) == 0) {
     mouseMove();
   }
@@ -338,23 +369,6 @@ ServerProxy::ConnectionResult ServerProxy::parseMessage(const uint8_t *code)
 
   else if (memcmp(code, kMsgDClipboard, 4) == 0) {
     setClipboard();
-  }
-
-  // fork: clipboard v2 (deskflow/ClipboardSync.h)
-  else if (memcmp(code, kMsgCClipboardV2, 4) == 0) {
-    uint16_t version = 0;
-    ProtocolUtil::readf(m_stream, kMsgCClipboardV2 + 4, &version);
-    if (!m_clipboardSync) {
-      LOG_INFO("server syncs the clipboard in the background (v%d)", version);
-      m_clipboardSync = std::make_unique<ClipboardSync>(m_stream, "server");
-      m_clipboardSync->setItemHandler([this](ClipboardItemPtr item) { m_client->setClipboardItem(std::move(item)); });
-      m_client->onClipboardV2Enabled();
-    }
-  }
-
-  else if (m_clipboardSync && ClipboardSync::isV2Message(code)) {
-    m_clipboardSync->setMaxBytes(m_client->getMaximumClipboardReceiveSizeBytes());
-    m_clipboardSync->handleMessage(code);
   }
 
   else if (memcmp(code, kMsgCResetOptions, 4) == 0) {

@@ -114,6 +114,7 @@ private:
   void mouseMove();
   void mouseRelativeMove();
   void mouseWheel();
+  bool handleClipboardV2Message(const uint8_t *code); // fork
   void touchFrame(); // fork
   void screenZoom(); // fork
   void screensaver();
