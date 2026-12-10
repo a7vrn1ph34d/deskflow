@@ -91,8 +91,6 @@ constexpr CGEventField kCGEventGestureHIDType = static_cast<CGEventField>(110);
 constexpr CGEventField kCGEventGestureZoomValue = static_cast<CGEventField>(113);
 constexpr CGEventField kCGEventGesturePhase = static_cast<CGEventField>(132);
 constexpr int64_t kGestureHIDTypeZoom = 8;
-// fork: client brightness steps per F14/F15 posted by a program (see handleCGSessionEvent)
-constexpr int kPostedBrightnessSteps = 3;
 constexpr int64_t kGesturePhaseBegan = 1;
 constexpr int64_t kGesturePhaseEnded = 4;
 constexpr int64_t kGesturePhaseCancelled = 8;
@@ -2436,20 +2434,12 @@ CGEventRef OSXComputer::handleCGSessionEvent(CGEventTapProxy, CGEventType type, 
   case kCGEventKeyUp: {
     const int64_t keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
     if (keycode == kVK_F14 || keycode == kVK_F15) {
-      // Options+ sends brightness about 8x less often than volume while the
-      // button is dragged (one key per ~0.45 s vs per 50-80 ms, recorded
-      // 2026-12-10), so each key moves the client several steps. The key up
-      // carries nothing: each step is a full press and release.
+      computer->sendBrightnessKey(keycode == kVK_F15, type == kCGEventKeyDown);
       if (type == kCGEventKeyDown) {
-        for (int i = 0; i < kPostedBrightnessSteps; ++i) {
-          computer->sendBrightnessKey(keycode == kVK_F15, true);
-          computer->sendBrightnessKey(keycode == kVK_F15, false);
-        }
         LOG_INFO(
-            "diag: posted F%d (macOS brightness %s) from pid %lld went to the client as %d steps of brightness %s",
+            "diag: posted F%d (macOS brightness %s) from pid %lld went to the client as brightness %s",
             keycode == kVK_F15 ? 15 : 14, keycode == kVK_F15 ? "up" : "down",
-            (long long)CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID), kPostedBrightnessSteps,
-            keycode == kVK_F15 ? "up" : "down"
+            (long long)CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID), keycode == kVK_F15 ? "up" : "down"
         );
       }
       return nullptr;
