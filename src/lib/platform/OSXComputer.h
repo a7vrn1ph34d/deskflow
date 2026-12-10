@@ -190,6 +190,12 @@ private:
   // the cursor is on a client, such input goes to the client, not to macOS.
   static CGEventRef handleCGSessionEvent(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon);
   void onSyntheticKey(CGEventRef event);
+  // fork: a zoom gesture posted by a program (Logi Options+ "zoom" on a mouse
+  // button) while on a client becomes a two-finger pinch on the client's touchpad
+  void onPostedZoomGesture(CGEventRef event);
+  void sendPinchFrame(bool fingersDown) const;
+  bool m_pinchActive = false;
+  double m_pinchScale = 1.0;
   // fork: client modifiers to restore after a posted key goes up (onSyntheticKey)
   KeyModifierMask m_syntheticRestore = 0;
   bool m_hasSyntheticRestore = false;

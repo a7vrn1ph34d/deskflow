@@ -81,6 +81,20 @@ std::string getProcessName(int pid);
 
 // TODO: upgrade deprecated function usage in these functions.
 void setZeroSuppressionInterval();
+
+namespace {
+// fork: private CGEvent fields of gesture events (same numbers as Hammerspoon's
+// hs.eventtap.event.properties; checked on macOS 27 with Options+ zoom:
+// 113 is the per-event magnification, +zoom in / -zoom out; 132 the phase).
+constexpr CGEventType kCGEventGesture = static_cast<CGEventType>(29);
+constexpr CGEventField kCGEventGestureHIDType = static_cast<CGEventField>(110);
+constexpr CGEventField kCGEventGestureZoomValue = static_cast<CGEventField>(113);
+constexpr CGEventField kCGEventGesturePhase = static_cast<CGEventField>(132);
+constexpr int64_t kGestureHIDTypeZoom = 8;
+constexpr int64_t kGesturePhaseBegan = 1;
+constexpr int64_t kGesturePhaseEnded = 4;
+constexpr int64_t kGesturePhaseCancelled = 8;
+} // namespace
 void avoidSupression();
 void logCursorVisibility();
 void avoidHesitatingCursor();
@@ -1538,6 +1552,49 @@ void OSXComputer::sendTouchFrame(bool atStart) const
   );
 }
 
+void OSXComputer::onPostedZoomGesture(CGEventRef event)
+{
+  if (m_touchActive) {
+    return; // a real trackpad gesture is being forwarded; don't mix fingers
+  }
+  const int64_t phase = CGEventGetIntegerValueField(event, kCGEventGesturePhase);
+  if (phase == kGesturePhaseEnded || phase == kGesturePhaseCancelled) {
+    if (m_pinchActive) {
+      sendPinchFrame(false);
+      m_pinchActive = false;
+      LOG_INFO("diag: posted zoom gesture ended, pinch scale %.2f on the client", m_pinchScale);
+    }
+    return;
+  }
+  if (phase == kGesturePhaseBegan || !m_pinchActive) {
+    m_pinchActive = true;
+    m_pinchScale = 1.0;
+    sendPinchFrame(true);
+  }
+  m_pinchScale = std::clamp(m_pinchScale * (1.0 + CGEventGetDoubleValueField(event, kCGEventGestureZoomValue)), 0.2, 3.5);
+  sendPinchFrame(true);
+}
+
+void OSXComputer::sendPinchFrame(bool fingersDown) const
+{
+  // two fingers on a horizontal line through the pad centre, 27% of the pad
+  // width apart at scale 1; the client's touchpad reads their distance ratio
+  // as the pinch scale
+  using namespace deskflow::touch;
+  static constexpr double s_startSpacing = 0.27;
+  std::array<uint32_t, kMaxFingers> fingers{};
+  uint8_t count = 0;
+  if (fingersDown) {
+    const double half = s_startSpacing * m_pinchScale / 2.0;
+    fingers[count++] = pack(0, 0.5 - half, 0.5);
+    fingers[count++] = pack(1, 0.5 + half, 0.5);
+  }
+  const double widthMm = m_touchWidthMm > 0.0 ? m_touchWidthMm : 160.0;
+  const double heightMm = m_touchHeightMm > 0.0 ? m_touchHeightMm : 100.0;
+  const auto mm100 = [](double mm) { return static_cast<uint16_t>(std::clamp(mm * 100.0, 0.0, 32767.0)); };
+  sendEvent(EventTypes::PrimaryComputerTouch, TouchInfo::alloc(mm100(widthMm), mm100(heightMm), fingers.data(), count));
+}
+
 void OSXComputer::resetTouches()
 {
   m_touchFingerId.fill(-1);
@@ -2203,6 +2260,18 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
         );
       }
       computer->onSyntheticKey(event);
+      return nullptr;
+    }
+  }
+
+  // fork: Logi Options+ "zoom" (a mouse button held and dragged up/down) posts
+  // magnify gesture events (NSEventTypeGesture, HID type 8). On a client they
+  // become a pinch on the client's touchpad, as a trackpad pinch does.
+  if (!computer->m_isOnComputer && computer->m_isPrimary && type == kCGEventGesture) {
+    static const int64_t s_ownPid = getpid();
+    const int64_t pid = CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID);
+    if (pid != 0 && pid != s_ownPid && CGEventGetIntegerValueField(event, kCGEventGestureHIDType) == kGestureHIDTypeZoom) {
+      computer->onPostedZoomGesture(event);
       return nullptr;
     }
   }
