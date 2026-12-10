@@ -2158,9 +2158,56 @@ OSXComputer::handleCGInputEventSecondary(CGEventTapProxy proxy, CGEventType type
 }
 
 // Quartz event tap support
+namespace {
+
+// fork: a key worth naming in the diag log. Only shortcuts (Command, Control or
+// Option held) and keys that type no text, so the log never records typing.
+bool isShortcutLike(CGEventRef event)
+{
+  static const CGEventFlags s_shortcutMods = kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
+  if ((CGEventGetFlags(event) & s_shortcutMods) != 0) {
+    return true;
+  }
+  switch (CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode)) {
+  case 0x24: // return
+  case 0x30: // tab
+  case 0x33: // delete
+  case 0x35: // escape
+  case 0x7B: // left
+  case 0x7C: // right
+  case 0x7D: // down
+  case 0x7E: // up
+    return true;
+  default:
+    return false;
+  }
+}
+
+} // namespace
+
 CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon)
 {
   OSXComputer *computer = (OSXComputer *)refcon;
+
+  // fork: a key posted by a program at the HID level (Logi Options+ may post
+  // the shortcut a mouse button is mapped to here) carries its modifiers only
+  // as flags, like at the session level (see handleCGSessionEvent).
+  // Hardware keys have no source pid.
+  if (!computer->m_isOnComputer && computer->m_isPrimary && (type == kCGEventKeyDown || type == kCGEventKeyUp)) {
+    static const int64_t s_ownPid = getpid();
+    const int64_t pid = CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID);
+    if (pid != 0 && pid != s_ownPid) {
+      if (type == kCGEventKeyDown && isShortcutLike(event)) {
+        LOG_INFO(
+            "diag: HID-level posted key (key %lld, flags 0x%llx) from pid %lld went to the client",
+            (long long)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode),
+            (unsigned long long)CGEventGetFlags(event), (long long)pid
+        );
+      }
+      computer->onSyntheticKey(event);
+      return nullptr;
+    }
+  }
 
   switch (type) {
   case kCGEventLeftMouseDown:
@@ -2272,7 +2319,7 @@ CGEventRef OSXComputer::handleCGSessionEvent(CGEventTapProxy, CGEventType type, 
     }
     break;
   }
-  if (type == kCGEventKeyDown || type == kCGEventOtherMouseDown || type == NX_SYSDEFINED) {
+  if ((type == kCGEventKeyDown && isShortcutLike(event)) || type == kCGEventOtherMouseDown || type == NX_SYSDEFINED) {
     LOG_INFO(
         "diag: posted input (type %d, key %lld, flags 0x%llx) from pid %lld went to the client", (int)type,
         (long long)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode),
