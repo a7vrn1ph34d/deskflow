@@ -28,9 +28,26 @@ static const int32_t s_unitsPerMm = 100;
 // the virtual pad is this many times the server's trackpad (room for scaled gestures)
 static const int s_padScale = 3;
 
-// /dev/uinput opened by openBeforeDroppingPrivileges (or -1)
-static int s_preopenedFd = -1;
+// /dev/uinput fds opened by openBeforeDroppingPrivileges (or -1): one for the
+// virtual touchpad, one for the activity device (UinputActivity)
+static int s_preopenedFds[2] = {-1, -1};
 static int s_preopenErrno = 0;
+
+int takeUinputFd()
+{
+  for (int &fd : s_preopenedFds) {
+    if (fd >= 0) {
+      const int taken = fd;
+      fd = -1;
+      return taken;
+    }
+  }
+  const int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0 && s_preopenErrno != 0) {
+    errno = s_preopenErrno;
+  }
+  return fd;
+}
 
 void UinputTouchpad::openBeforeDroppingPrivileges()
 {
@@ -38,8 +55,10 @@ void UinputTouchpad::openBeforeDroppingPrivileges()
   if (getegid() == gid) {
     return; // not setgid: open normally later
   }
-  s_preopenedFd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-  s_preopenErrno = s_preopenedFd < 0 ? errno : 0;
+  for (int &fd : s_preopenedFds) {
+    fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    s_preopenErrno = fd < 0 ? errno : 0;
+  }
   // drop the setgid group for good, then allow /proc access again (changing
   // credentials clears the dumpable flag)
   if (setresgid(gid, gid, gid) != 0) {
@@ -50,15 +69,7 @@ void UinputTouchpad::openBeforeDroppingPrivileges()
 
 UinputTouchpad::UinputTouchpad()
 {
-  if (s_preopenedFd >= 0) {
-    m_fd = s_preopenedFd;
-    s_preopenedFd = -1;
-  } else {
-    m_fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-    if (m_fd < 0 && s_preopenErrno != 0) {
-      errno = s_preopenErrno;
-    }
-  }
+  m_fd = takeUinputFd();
   const auto scale = [](const QString &key) { return std::clamp(Settings::value(key).toDouble(), 0.1, 10.0); };
   m_scrollScale = scale(Settings::Client::TouchScrollScale);
   m_swipeScale = scale(Settings::Client::TouchSwipeScale);

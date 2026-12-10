@@ -47,6 +47,9 @@ EiComputer::EiComputer(bool isPrimary, IEventQueue *events, bool usePortal)
       m_h{1},
       m_isOnComputer{isPrimary}
 {
+  if (!isPrimary) {
+    m_activity = std::make_unique<deskflow::UinputActivity>();
+  }
   initEi();
   m_keyState = new EiKeyState(this, events);
   // install event handlers
@@ -459,6 +462,9 @@ void EiComputer::ensureEmulating() const
   if (m_isPrimary || !m_isOnComputer)
     return;
 
+  if (m_activity)
+    m_activity->pulseThrottled();
+
   if (!m_isEmulating) {
     ++m_sequenceNumber;
     if (m_eiPointer)
@@ -495,6 +501,9 @@ void EiComputer::stopEmulating() const
 void EiComputer::enter()
 {
   m_isOnComputer = true;
+  if (!m_isPrimary && m_activity) {
+    m_activity->pulse(); // wake a blanked screen, as a local mouse would
+  }
   if (!m_isPrimary && m_eiAbs) {
     // Emulation is started lazily by ensureEmulating() on the first injected
     // input and released again after a short idle, so this computer can DPMS-sleep

@@ -23,6 +23,11 @@ Needs write access to /dev/uinput. On intel-macbook-pro that is granted to
 deskflow-core only (setgid uinput, see the HomeLab homelab-intel-mbp package).
 The device is created on the first frame, sized like the server's trackpad.
 */
+//! fork: a /dev/uinput fd. deskflow-core is setgid uinput and drops the group
+//! at startup, so the fds are opened before that (openBeforeDroppingPrivileges);
+//! each call hands out one of them, then falls back to a plain open().
+int takeUinputFd();
+
 class UinputTouchpad
 {
 public:
