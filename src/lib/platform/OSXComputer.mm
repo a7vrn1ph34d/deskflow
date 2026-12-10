@@ -2313,13 +2313,19 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
 {
   OSXComputer *computer = (OSXComputer *)refcon;
 
-  // fork: a key posted by a program at the HID level (Logi Options+ may post
-  // the shortcut a mouse button is mapped to here) carries its modifiers only
-  // as flags, like at the session level (see handleCGSessionEvent).
+  // fork: a key posted by a program at the HID level (Logi Options+ posts
+  // the shortcut a mouse button is mapped to here) is not complete yet when
+  // it passes this tap: Options+ adds the shortcut's modifiers in its own HID
+  // tap, which comes after ours (the arrow for Control+Up passes here with no
+  // Control). So let it go on; handleCGSessionEvent, at the head of the
+  // session level, forwards it to the client and keeps it from macOS.
   // Hardware keys have no source pid.
   if (!computer->m_isOnComputer && computer->m_isPrimary && (type == kCGEventKeyDown || type == kCGEventKeyUp)) {
     static const int64_t s_ownPid = getpid();
     const int64_t pid = CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID);
+    if (pid != 0 && pid != s_ownPid && computer->m_sessionTapPort != nullptr) {
+      return event;
+    }
     if (pid != 0 && pid != s_ownPid) {
       if (type == kCGEventKeyDown && isShortcutLike(event)) {
         LOG_INFO(
@@ -2491,10 +2497,23 @@ void OSXComputer::onSyntheticKey(CGEventRef event)
   // client's previous modifiers once it goes up.
   static const CGEventFlags s_mods =
       kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
-  const CGEventFlags flags =
+  CGEventFlags flags =
       (CGEventGetFlags(event) | CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState)) & s_mods;
   const bool down = CGEventGetType(event) == kCGEventKeyDown;
   const auto keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+
+  // A plain F11 posted by a program is macOS's Show Desktop shortcut (Logi
+  // Options+ gesture button click, set to the F11 keystroke because its own
+  // Show Desktop action messages the Dock directly and cannot be caught).
+  // On the client F11 means full screen, so send Control+F11 instead, which
+  // homelab-intel-mbp binds to show desktop there. F11 typed on a keyboard
+  // has no source pid and never comes here.
+  if (keycode == kVK_F11 && flags == 0) {
+    flags = kCGEventFlagMaskControl;
+    if (down) {
+      LOG_INFO("diag: posted F11 (macOS Show Desktop) went to the client as Control+F11");
+    }
+  }
 
   // Command+Left/Right (Options+ back/forward) -> mouse buttons 4/5, which
   // mean back/forward on Linux (Ctrl+Left/Right there moves by word)
