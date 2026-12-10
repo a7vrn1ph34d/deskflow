@@ -86,6 +86,11 @@ public:
   bool canLeave() override;
   void leave() override;
   bool setClipboard(ClipboardID, const IClipboard *) override;
+  bool supportsClipboardItems() const override
+  {
+    return true; // fork (clipboard v2): OSXPasteboardSync
+  }
+  void setClipboardItem(ClipboardItemPtr item) override;
   void checkClipboards() override;
   void openScreensaver(bool notify) override;
   void closeScreensaver() override;

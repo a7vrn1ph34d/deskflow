@@ -125,6 +125,16 @@ void PrimaryClient::setClipboard(ClipboardID id, const IClipboard *clipboard)
   }
 }
 
+void PrimaryClient::sendClipboardItem(ClipboardItemPtr item, bool /*urgent*/)
+{
+  m_computer->setClipboardItem(std::move(item));
+}
+
+bool PrimaryClient::supportsClipboardItems() const
+{
+  return m_computer->supportsClipboardItems();
+}
+
 void PrimaryClient::grabClipboard(ClipboardID id)
 {
   // grab clipboard

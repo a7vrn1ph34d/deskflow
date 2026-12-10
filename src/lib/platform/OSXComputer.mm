@@ -31,6 +31,7 @@
 #include "platform/OSXKeyState.h"
 #include "platform/OSXMediaKeySupport.h"
 #include "platform/OSXPasteboardPeeker.h"
+#include "deskflow/ClipboardSync.h"
 #include "platform/OSXPasteboardSync.h"
 #include "platform/OSXScreenSaver.h"
 #include "deskflow/TouchFrame.h"
@@ -918,6 +919,15 @@ void OSXComputer::checkClipboards()
   readClipboardItemAsync(changeCount);
 }
 
+void OSXComputer::setClipboardItem(ClipboardItemPtr item)
+{
+  // fork (clipboard v2): straight to NSPasteboard, every rep as copied; our
+  // own write is not a new clipboard to share
+  if (item) {
+    m_clipboardOwnWrite = deskflow::osx::writePasteboardItem(*item);
+  }
+}
+
 void OSXComputer::readClipboardItemAsync(long changeCount)
 {
   // fork (clipboard v2): reading can take a while (an app rendering a promised
@@ -925,15 +935,18 @@ void OSXComputer::readClipboardItemAsync(long changeCount)
   if (m_clipboardQueue == nullptr) {
     m_clipboardQueue = dispatch_queue_create("org.deskflow.clipboard", DISPATCH_QUEUE_SERIAL);
   }
-  const size_t maxBytes = static_cast<size_t>(Settings::value(Settings::Server::ClipboardSize).toUInt()) * 1024 * 1024;
   IEventQueue *events = m_events;
   void *target = getEventTarget();
   dispatch_async(static_cast<dispatch_queue_t>(m_clipboardQueue), ^{
     const auto start = std::chrono::steady_clock::now();
     long readCount = 0;
-    auto item = deskflow::osx::readPasteboardItem(maxBytes, readCount);
+    auto item = deskflow::osx::readPasteboardItem(readCount);
     if (readCount != changeCount || deskflow::osx::pasteboardChangeCount() != readCount) {
       // changed again meanwhile; the next check reads the newer contents
+      return;
+    }
+    if (!item) {
+      LOG_INFO("diag: pasteboard changed, but holds nothing that is shared (types not in the table)");
       return;
     }
     const auto ms =

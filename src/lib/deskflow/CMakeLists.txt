@@ -38,6 +38,10 @@ add_library(${lib_name} STATIC ${PLATFORM_CODE}
   Clipboard.h
   ClipboardChunk.cpp
   ClipboardChunk.h
+  ClipboardHub.cpp
+  ClipboardHub.h
+  ClipboardItem.cpp
+  ClipboardItem.h
   ClipboardSync.cpp
   ClipboardSync.h
   Computer.cpp

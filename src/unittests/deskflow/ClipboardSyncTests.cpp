@@ -115,18 +115,15 @@ struct Connection
 
 ClipboardItemPtr makeItem(size_t pngBytes, const std::string &text)
 {
-  Clipboard c;
-  c.open(0);
-  c.empty();
-  c.add(IClipboard::Format::Text, text);
+  ClipboardItem::Builder builder;
   if (pngBytes != 0) {
     std::string png(pngBytes, '\0');
     for (size_t i = 0; i < pngBytes; ++i)
       png[i] = static_cast<char>((i * 31 + 7) & 0xff);
-    c.add(IClipboard::Format::PNG, png);
+    builder.add(deskflow::mime::kPng, png);
   }
-  c.close();
-  return ClipboardItem::fromClipboard(c, 0);
+  builder.add(deskflow::mime::kText, text);
+  return builder.build(0);
 }
 
 } // namespace
@@ -147,8 +144,8 @@ void ClipboardSyncTests::windowLimitsBytesInFlight()
 
   c.settle();
   QCOMPARE(c.receivedByB.size(), size_t{1});
-  QCOMPARE(c.receivedByB[0]->data, item->data);
-  QCOMPARE(c.receivedByB[0]->hash, item->hash);
+  QCOMPARE(c.receivedByB[0]->serialize(), item->serialize());
+  QCOMPARE(c.receivedByB[0]->hash(), item->hash());
 }
 
 void ClipboardSyncTests::newerItemCancelsOlder()
@@ -162,7 +159,7 @@ void ClipboardSyncTests::newerItemCancelsOlder()
   c.a.send(second);
   c.settle();
   QCOMPARE(c.receivedByB.size(), size_t{1});
-  QCOMPARE(c.receivedByB[0]->data, second->data);
+  QCOMPARE(c.receivedByB[0]->serialize(), second->serialize());
 }
 
 void ClipboardSyncTests::unchangedItemIsNotResent()
@@ -182,11 +179,11 @@ void ClipboardSyncTests::urgentItemIsWrittenAtOnce()
   Connection c;
   const auto item = makeItem(100 * 1024, "paste me");
   c.a.send(item, true);
-  QVERIFY(c.aToB.pending() >= item->data.size());
+  QVERIFY(c.aToB.pending() >= item->size());
   // everything arrives without any acknowledgement reaching the sender
   Connection::drain(c.b, c.bStream);
   QCOMPARE(c.receivedByB.size(), size_t{1});
-  QCOMPARE(c.receivedByB[0]->data, item->data);
+  QCOMPARE(c.receivedByB[0]->serialize(), item->serialize());
 }
 
 void ClipboardSyncTests::echoOfReceivedItemIsNotSentBack()
@@ -197,9 +194,91 @@ void ClipboardSyncTests::echoOfReceivedItemIsNotSentBack()
   c.settle();
   const auto written = c.bToA.bytes.size();
   // b's computer reports the clipboard it was just given: not sent back
-  c.b.send(ClipboardItem::make(item->data, 0));
+  c.b.send(ClipboardItem::parse(item->serialize(), 0));
   QCOMPARE(c.bToA.bytes.size(), written);
   QCOMPARE(c.receivedByA.size(), size_t{0});
+}
+
+void ClipboardSyncTests::itemRoundTripsByMime()
+{
+  ClipboardItem::Builder builder;
+  builder.add(deskflow::mime::kHtml, "<b>hi</b>").add(deskflow::mime::kText, std::string("a\0b", 3));
+  const auto item = builder.build(ClipboardItem::kConcealed);
+  QVERIFY(item != nullptr);
+  QCOMPARE(item->reps().size(), size_t{2});
+  QCOMPARE(std::string(item->reps()[0].mime), std::string(deskflow::mime::kHtml));
+  QCOMPARE(std::string(item->find(deskflow::mime::kText)->data), std::string("a\0b", 3));
+  QVERIFY(!item->has(deskflow::mime::kPng));
+
+  const auto copy = ClipboardItem::parse(item->serialize(), 0);
+  QVERIFY(copy != nullptr);
+  QCOMPARE(copy->hash(), item->hash()); // flags are not part of the content
+  QCOMPARE(copy->flags(), uint32_t{0});
+  QCOMPARE(item->withFlags(0)->hash(), item->hash());
+
+  QVERIFY(ClipboardItem::parse(item->serialize().substr(0, item->size() - 1), 0) == nullptr);
+  QVERIFY(ClipboardItem::parse(item->serialize() + "x", 0) == nullptr);
+  QVERIFY(ClipboardItem::parse(std::string(4, '\0'), 0) == nullptr);
+  QVERIFY(ClipboardItem::Builder().build(0) == nullptr);
+}
+
+void ClipboardSyncTests::fitWithinDropsLargestNonText()
+{
+  ClipboardItem::Builder builder;
+  builder.add(deskflow::mime::kPng, std::string(5000, 'p'))
+      .add(deskflow::mime::kJpeg, std::string(3000, 'j'))
+      .add(deskflow::mime::kText, std::string(100, 't'));
+  const auto item = builder.build(ClipboardItem::kTransient);
+
+  QCOMPARE(ClipboardItem::fitWithin(item, 0), item);
+  QCOMPARE(ClipboardItem::fitWithin(item, item->size()), item);
+
+  std::string dropped;
+  auto fitted = ClipboardItem::fitWithin(item, 4000, &dropped);
+  QVERIFY(fitted != nullptr);
+  QVERIFY(!fitted->has(deskflow::mime::kPng));
+  QVERIFY(fitted->has(deskflow::mime::kJpeg));
+  QVERIFY(fitted->has(deskflow::mime::kText));
+  QCOMPARE(fitted->flags(), item->flags());
+  QVERIFY(dropped.find("image/png") != std::string::npos);
+
+  fitted = ClipboardItem::fitWithin(item, 500);
+  QCOMPARE(fitted->reps().size(), size_t{1});
+  QVERIFY(fitted->has(deskflow::mime::kText));
+
+  QVERIFY(ClipboardItem::fitWithin(item, 50) == nullptr); // even the text is too big
+}
+
+void ClipboardSyncTests::legacyConversion()
+{
+  Clipboard legacy;
+  legacy.open(0);
+  legacy.empty();
+  legacy.add(IClipboard::Format::Text, "plain");
+  legacy.add(IClipboard::Format::HTML, "<i>rich</i>");
+  // minimal 1x1 24 bpp DIB: 40-byte BITMAPINFOHEADER + one padded pixel
+  std::string dib(40, '\0');
+  dib[0] = 40;
+  dib += std::string("\x01\x02\x03\x00", 4);
+  legacy.add(IClipboard::Format::Bitmap, dib);
+  legacy.close();
+
+  const auto item = ClipboardItem::fromLegacy(legacy);
+  QVERIFY(item != nullptr);
+  QCOMPARE(std::string(item->find(deskflow::mime::kText)->data), std::string("plain"));
+  QCOMPARE(std::string(item->find(deskflow::mime::kHtml)->data), std::string("<i>rich</i>"));
+  const auto *bmp = item->find(deskflow::mime::kBmp);
+  QVERIFY(bmp != nullptr);
+  QCOMPARE(std::string(bmp->data.substr(0, 2)), std::string("BM"));
+  QCOMPARE(bmp->data.size(), dib.size() + 14);
+
+  Clipboard back;
+  item->toLegacy(back);
+  back.open(0);
+  QCOMPARE(back.get(IClipboard::Format::Text), std::string("plain"));
+  QCOMPARE(back.get(IClipboard::Format::HTML), std::string("<i>rich</i>"));
+  QCOMPARE(back.get(IClipboard::Format::Bitmap), dib);
+  back.close();
 }
 
 QTEST_MAIN(ClipboardSyncTests)

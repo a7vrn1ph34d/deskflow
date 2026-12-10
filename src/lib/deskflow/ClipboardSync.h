@@ -7,7 +7,7 @@
 // fork: clipboard v2 -- background clipboard sync that never holds up input.
 //
 // One ClipboardSync lives on each end of a connection once both ends sent
-// kMsgCClipboardV2. A clipboard item (IClipboard::marshall bytes) is announced
+// kMsgCClipboardV2. A clipboard item (ClipboardItem::serialize() bytes) is announced
 // with kMsgDClipboardOffer and streamed in kMsgDClipboardChunk pieces of at most
 // kChunkBytes. The sender keeps at most kWindowBytes unacknowledged on the wire
 // (the receiver answers every chunk with kMsgDClipboardAck), so a key or mouse
@@ -18,7 +18,7 @@
 #pragma once
 
 #include "base/Event.h"
-#include "deskflow/IClipboard.h"
+#include "deskflow/ClipboardItem.h"
 
 #include <chrono>
 #include <cstdint>
@@ -30,28 +30,6 @@ namespace deskflow {
 class IStream;
 }
 
-//! One clipboard snapshot as it travels between computers
-struct ClipboardItem
-{
-  enum Flags : uint32_t
-  {
-    kTransient = 1u << 0, //!< org.nspasteboard.TransientType etc.: do not keep in history
-    kConcealed = 1u << 1, //!< passwords: do not keep in history
-    kPaste = 1u << 2,     //!< sent right before a forwarded paste key (Handy)
-  };
-
-  std::string data; //!< IClipboard::marshall bytes
-  uint32_t flags = 0;
-  std::string hash; //!< SHA-256 of data (raw 32 bytes)
-
-  static std::shared_ptr<ClipboardItem> make(std::string data, uint32_t flags);
-  static std::shared_ptr<ClipboardItem> fromClipboard(const IClipboard &clipboard, uint32_t flags);
-
-  //! "text 12 B, png 204800 B" for diagnostics
-  std::string describe() const;
-};
-
-using ClipboardItemPtr = std::shared_ptr<const ClipboardItem>;
 
 //! Payload of EventTypes::ClipboardItemReady: a platform computer read a new
 //! clipboard item (off the input thread) and hands it to the client/server
@@ -69,7 +47,10 @@ class ClipboardSync
 public:
   static constexpr uint32_t kChunkBytes = 16 * 1024;
   static constexpr uint32_t kWindowBytes = 48 * 1024;
-  static constexpr uint16_t kVersion = 1;
+  //! 2: items are MIME-typed (ClipboardItem). Version 1 (IClipboard::marshall
+  //! bytes) was a prototype that never shipped; a peer below kVersion keeps
+  //! the old clipboard protocol.
+  static constexpr uint16_t kVersion = 2;
 
   using ItemHandler = std::function<void(ClipboardItemPtr)>;
 

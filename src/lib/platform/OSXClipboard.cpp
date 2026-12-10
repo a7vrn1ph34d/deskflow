@@ -15,47 +15,12 @@
 #include "platform/OSXClipboardUTF16Converter.h"
 #include "platform/OSXClipboardUTF8Converter.h"
 
-namespace {
-
-// fork (clipboard v2): PNG / JPEG bytes go to the pasteboard unchanged
-class OSXClipboardEncodedImageConverter : public IOSXClipboardConverter
-{
-public:
-  OSXClipboardEncodedImageConverter(IClipboard::Format format, CFStringRef uti) : m_format(format), m_uti(uti)
-  {
-  }
-  IClipboard::Format getFormat() const override
-  {
-    return m_format;
-  }
-  CFStringRef getOSXFormat() const override
-  {
-    return m_uti;
-  }
-  std::string fromIClipboard(const std::string &data) const override
-  {
-    return data;
-  }
-  std::string toIClipboard(const std::string &data) const override
-  {
-    return data;
-  }
-
-private:
-  IClipboard::Format m_format;
-  CFStringRef m_uti;
-};
-
-} // namespace
-
 //
 // OSXClipboard
 //
 
 OSXClipboard::OSXClipboard() : m_time(0), m_pboard(nullptr)
 {
-  m_converters.push_back(new OSXClipboardEncodedImageConverter(IClipboard::Format::PNG, CFSTR("public.png")));
-  m_converters.push_back(new OSXClipboardEncodedImageConverter(IClipboard::Format::JPEG, CFSTR("public.jpeg")));
   m_converters.push_back(new OSXClipboardHTMLConverter);
   m_converters.push_back(new OSXClipboardBMPConverter);
   m_converters.push_back(new OSXClipboardUTF8Converter);

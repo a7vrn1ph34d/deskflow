@@ -162,6 +162,10 @@ bool ServerProxy::handleClipboardV2Message(const uint8_t *code)
   if (memcmp(code, kMsgCClipboardV2, 4) == 0) {
     uint16_t version = 0;
     ProtocolUtil::readf(m_stream, kMsgCClipboardV2 + 4, &version);
+    if (version < ClipboardSync::kVersion) {
+      LOG_INFO("server offers clipboard v%d, older than ours; staying with the old clipboard protocol", version);
+      return true;
+    }
     if (!m_clipboardSync) {
       LOG_INFO("server syncs the clipboard in the background (v%d)", version);
       m_clipboardSync = std::make_unique<ClipboardSync>(m_stream, "server");
@@ -925,7 +929,7 @@ void ServerProxy::queryInfo()
   // fork: offer background clipboard sync; a fork server answers with its own
   // kMsgCClipboardV2. Sent under the same condition as kMsgCTouchCapable, which
   // already assumes a fork server.
-  if (!m_sentClipboardV2 && m_sentTouchCapable) {
+  if (!m_sentClipboardV2 && m_sentTouchCapable && m_client->supportsClipboardItems()) {
     m_sentClipboardV2 = true;
     ProtocolUtil::writef(m_stream, kMsgCClipboardV2, ClipboardSync::kVersion);
   }

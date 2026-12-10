@@ -7,13 +7,9 @@
 #include "deskflow/ClipboardSync.h"
 
 #include "base/Log.h"
-#include "deskflow/Clipboard.h"
 #include "deskflow/ProtocolTypes.h"
 #include "deskflow/ProtocolUtil.h"
 #include "io/IStream.h"
-
-#include <QByteArrayView>
-#include <QCryptographicHash>
 
 #include <algorithm>
 #include <cstring>
@@ -25,58 +21,7 @@ int64_t msSince(std::chrono::steady_clock::time_point t)
   return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count();
 }
 
-std::string sha256(const std::string &data)
-{
-  const auto h = QCryptographicHash::hash(QByteArrayView(data.data(), static_cast<qsizetype>(data.size())),
-                                          QCryptographicHash::Sha256);
-  return std::string(h.constData(), static_cast<size_t>(h.size()));
-}
-
 } // namespace
-
-//
-// ClipboardItem
-//
-
-std::shared_ptr<ClipboardItem> ClipboardItem::make(std::string data, uint32_t flags)
-{
-  auto item = std::make_shared<ClipboardItem>();
-  item->hash = sha256(data);
-  item->data = std::move(data);
-  item->flags = flags;
-  return item;
-}
-
-std::shared_ptr<ClipboardItem> ClipboardItem::fromClipboard(const IClipboard &clipboard, uint32_t flags)
-{
-  return make(IClipboard::marshall(&clipboard), flags);
-}
-
-std::string ClipboardItem::describe() const
-{
-  static const char *const names[] = {"text", "html", "bmp", "png", "jpeg"};
-  Clipboard c;
-  c.unmarshall(data, 0);
-  std::string out;
-  c.open(0);
-  for (int f = 0; f < static_cast<int>(IClipboard::Format::TotalFormats); ++f) {
-    const auto format = static_cast<IClipboard::Format>(f);
-    if (!c.has(format))
-      continue;
-    if (!out.empty())
-      out += ", ";
-    out += (f < static_cast<int>(std::size(names)) ? names[f] : "?");
-    out += " " + std::to_string(c.get(format).size()) + " B";
-  }
-  c.close();
-  if (flags & kTransient)
-    out += " [transient]";
-  if (flags & kConcealed)
-    out += " [concealed]";
-  if (flags & kPaste)
-    out += " [paste]";
-  return out.empty() ? std::string("empty") : out;
-}
 
 //
 // ClipboardSync
@@ -99,24 +44,24 @@ void ClipboardSync::send(ClipboardItemPtr item, bool urgent)
   if (!item)
     return;
 
-  if (item->hash == m_lastHash) {
+  if (item->hash() == m_lastHash) {
     LOG_DEBUG("clipboard item unchanged, not sending to \"%s\"", m_peer.c_str());
     return;
   }
-  if (m_maxBytes != 0 && item->data.size() > m_maxBytes) {
-    LOG_WARN("clipboard item of %zu B exceeds the %zu B limit, not sending", item->data.size(), m_maxBytes);
+  if (m_maxBytes != 0 && item->size() > m_maxBytes) {
+    LOG_WARN("clipboard item of %zu B exceeds the %zu B limit, not sending", item->size(), m_maxBytes);
     return;
   }
 
   if (m_out) {
     LOG_INFO("diag: clipboard #%u to \"%s\" replaced after %u/%zu B", m_outSeq, m_peer.c_str(), m_outAcked,
-             m_out->data.size());
+             m_out->size());
     ProtocolUtil::writef(m_stream, kMsgDClipboardCancel, m_outSeq);
     m_out.reset();
   }
 
   m_out = std::move(item);
-  m_lastHash = m_out->hash;
+  m_lastHash = m_out->hash();
   ++m_outSeq;
   m_outSent = 0;
   m_outAcked = 0;
@@ -125,12 +70,8 @@ void ClipboardSync::send(ClipboardItemPtr item, bool urgent)
 
   LOG_INFO("diag: clipboard #%u to \"%s\": %s%s", m_outSeq, m_peer.c_str(), m_out->describe().c_str(),
            urgent ? " (urgent)" : "");
-  ProtocolUtil::writef(m_stream, kMsgDClipboardOffer, m_outSeq, m_out->flags, static_cast<uint32_t>(m_out->data.size()),
-                       &m_out->hash);
-  if (m_out->data.empty()) {
-    m_out.reset();
-    return;
-  }
+  ProtocolUtil::writef(m_stream, kMsgDClipboardOffer, m_outSeq, m_out->flags(), static_cast<uint32_t>(m_out->size()),
+                       &m_out->hash());
   pump();
 }
 
@@ -139,13 +80,14 @@ void ClipboardSync::pump()
   if (!m_out)
     return;
 
-  const auto size = static_cast<uint32_t>(m_out->data.size());
+  const auto &wire = m_out->serialize();
+  const auto size = static_cast<uint32_t>(wire.size());
   while (m_outSent < size) {
     if (!m_outUrgent && m_outSent - m_outAcked >= kWindowBytes)
       break;
     const uint32_t n = std::min(kChunkBytes, size - m_outSent);
     ProtocolUtil::writef(m_stream, kMsgDClipboardChunk, m_outSeq, n,
-                         reinterpret_cast<const uint8_t *>(m_out->data.data() + m_outSent));
+                         reinterpret_cast<const uint8_t *>(wire.data() + m_outSent));
     m_outSent += n;
   }
 }
@@ -243,16 +185,20 @@ void ClipboardSync::recvChunk()
     return;
   }
 
-  auto item = ClipboardItem::make(std::move(m_inData), m_inFlags);
+  auto item = ClipboardItem::parse(std::move(m_inData), m_inFlags);
   m_inData.clear();
-  if (item->hash != m_inHash) {
+  if (!item) {
+    LOG_ERR("clipboard #%u from \"%s\" is malformed, dropping it", seq, m_peer.c_str());
+    return;
+  }
+  if (item->hash() != m_inHash) {
     LOG_ERR("clipboard #%u from \"%s\" is corrupt (hash mismatch), dropping it", seq, m_peer.c_str());
     return;
   }
 
   LOG_INFO("diag: clipboard #%u from \"%s\" received in %lld ms: %s", seq, m_peer.c_str(),
            (long long)msSince(m_inStart), item->describe().c_str());
-  m_lastHash = item->hash;
+  m_lastHash = item->hash();
   if (m_onItem) {
     m_onItem(std::move(item));
   }
@@ -270,9 +216,9 @@ void ClipboardSync::recvAck()
     return;
   }
   m_outAcked = std::max(m_outAcked, received);
-  if (m_outAcked >= m_out->data.size()) {
+  if (m_outAcked >= m_out->size()) {
     LOG_INFO("diag: clipboard #%u to \"%s\" delivered in %lld ms (%zu B)", m_outSeq, m_peer.c_str(),
-             (long long)msSince(m_outStart), m_out->data.size());
+             (long long)msSince(m_outStart), m_out->size());
     m_out.reset();
     return;
   }

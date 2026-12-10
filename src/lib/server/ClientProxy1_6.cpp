@@ -45,6 +45,13 @@ bool ClientProxy1_6::parseMessage(const uint8_t *code)
     if (m_clipboardSync) {
       return true;
     }
+    if (version < ClipboardSync::kVersion || !getServer()->supportsClipboardItems()) {
+      LOG_INFO(
+          "client \"%s\" offers clipboard v%d; staying with the old clipboard protocol (%s)", getName().c_str(), version,
+          version < ClipboardSync::kVersion ? "older version" : "this computer cannot read clipboard items"
+      );
+      return true;
+    }
     LOG_INFO("client \"%s\" syncs the clipboard in the background (v%d)", getName().c_str(), version);
     ProtocolUtil::writef(getStream(), kMsgCClipboardV2, ClipboardSync::kVersion);
     m_clipboardSync = std::make_unique<ClipboardSync>(getStream(), getName());

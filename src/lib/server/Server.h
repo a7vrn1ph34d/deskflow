@@ -12,6 +12,7 @@
 #include "base/Stopwatch.h"
 #include "common/NetworkProtocol.h"
 #include "deskflow/Clipboard.h"
+#include "deskflow/ClipboardHub.h"
 #include "deskflow/ClipboardSync.h"
 #include "deskflow/ClipboardTypes.h"
 #include "deskflow/KeyTypes.h"
@@ -208,6 +209,10 @@ public:
 
   //! fork (clipboard v2): \p client just enabled clipboard v2
   void onClipboardV2Client(BaseClientProxy *client);
+
+  //! fork (clipboard v2): the primary computer reads and writes clipboard
+  //! items, so clients may switch to clipboard v2
+  bool supportsClipboardItems() const;
 
   //@}
 
@@ -432,7 +437,7 @@ private:
   ClipboardInfo m_clipboards[kClipboardEnd];
 
   // fork (clipboard v2): the current clipboard item, shared by all v2 computers
-  ClipboardItemPtr m_clipboardItem;
+  ClipboardHub m_clipboardHub{"server"};
   bool hasLegacyClipboardClient() const;
 
   // used in hello message sent to the client

@@ -4,24 +4,29 @@
  * SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception
  */
 
-// fork (clipboard v2): read the macOS general pasteboard with NSPasteboard,
-// keeping images as the PNG/JPEG bytes that were copied (no BMP conversion).
+// fork (clipboard v2): read and write the macOS general pasteboard with
+// NSPasteboard as MIME-typed clipboard items. The UTI <-> MIME table lives in
+// OSXPasteboardSync.mm; bytes travel as copied (no BMP or TIFF round trip).
 
 #pragma once
 
-#include "deskflow/ClipboardSync.h"
-
-#include <cstddef>
+#include "deskflow/ClipboardItem.h"
 
 namespace deskflow::osx {
 
 //! NSPasteboard.generalPasteboard.changeCount (cheap; any thread)
 long pasteboardChangeCount();
 
-//! Read the general pasteboard into a clipboard item: text, HTML and one
-//! image (PNG or JPEG as copied; TIFF/HEIC converted to PNG). Images are
-//! left out when the item would exceed \p maxBytes. Safe to call off the main
-//! thread. \p changeCount receives the change count the read belongs to.
-ClipboardItemPtr readPasteboardItem(size_t maxBytes, long &changeCount);
+//! Read the general pasteboard into a clipboard item: every type in the
+//! table, with one image (PNG or JPEG as copied; TIFF/HEIC converted to PNG).
+//! nspasteboard.org markers become item flags. nullptr if nothing in the
+//! table is there. Safe to call off the main thread. \p changeCount receives
+//! the change count the read belongs to.
+ClipboardItemPtr readPasteboardItem(long &changeCount);
+
+//! Replace the general pasteboard with \p item; concealed / transient items
+//! get the nspasteboard.org markers, so clipboard managers skip them.
+//! Returns the new change count.
+long writePasteboardItem(const ClipboardItem &item);
 
 } // namespace deskflow::osx

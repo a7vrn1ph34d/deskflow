@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "deskflow/ClipboardItem.h"
 #include "deskflow/ClipboardTypes.h"
 #include "deskflow/IComputer.h"
 #include "deskflow/IKeyState.h"
@@ -76,6 +77,25 @@ public:
   Set the contents of the system clipboard indicated by \c id.
   */
   virtual bool setClipboard(ClipboardID id, const IClipboard *) = 0;
+
+  //! fork (clipboard v2): MIME-typed clipboard items
+  /*!
+  True if this computer reads its clipboard as ClipboardItems (posting
+  EventTypes::ClipboardItemReady with a ClipboardItemEventData whenever the
+  user copies) and writes them with setClipboardItem(). Only then do the
+  client and server agree on clipboard v2; otherwise the old clipboard
+  protocol is used.
+  */
+  virtual bool supportsClipboardItems() const
+  {
+    return false;
+  }
+
+  //! fork (clipboard v2): put \p item into the system clipboard
+  virtual void setClipboardItem(ClipboardItemPtr /*item*/)
+  {
+    // only computers that support clipboard items
+  }
 
   //! Check clipboard owner
   /*!

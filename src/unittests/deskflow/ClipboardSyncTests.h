@@ -18,6 +18,9 @@ private Q_SLOTS:
   void unchangedItemIsNotResent();
   void urgentItemIsWrittenAtOnce();
   void echoOfReceivedItemIsNotSentBack();
+  void itemRoundTripsByMime();
+  void fitWithinDropsLargestNonText();
+  void legacyConversion();
 
 private:
   Log m_log;

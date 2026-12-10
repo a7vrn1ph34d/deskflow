@@ -1,0 +1,81 @@
+/*
+ * Deskflow -- mouse and keyboard sharing utility
+ * SPDX-FileCopyrightText: (C) 2026 Deskflow fork (a7vrn1ph34d)
+ * SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception
+ */
+
+#include "deskflow/ClipboardHub.h"
+
+#include "base/Log.h"
+
+void ClipboardHub::addPeer(PeerId peer, Send send)
+{
+  m_peers[peer] = std::move(send);
+}
+
+void ClipboardHub::removePeer(PeerId peer)
+{
+  m_peers.erase(peer);
+}
+
+void ClipboardHub::onLocalItem(ClipboardItemPtr item)
+{
+  accept(nullptr, std::move(item));
+}
+
+void ClipboardHub::onPeerItem(PeerId peer, ClipboardItemPtr item)
+{
+  if (peer == nullptr)
+    return;
+  accept(peer, std::move(item));
+}
+
+void ClipboardHub::sendCurrentTo(PeerId peer)
+{
+  if (!m_current)
+    return;
+  if (auto it = m_peers.find(peer); it != m_peers.end() && it->second)
+    it->second(m_current, false);
+}
+
+void ClipboardHub::accept(PeerId from, ClipboardItemPtr item)
+{
+  if (!item)
+    return;
+
+  const char *source = from == nullptr ? "this computer" : "a peer";
+  if (m_current && m_current->hash() == item->hash()) {
+    // a repeat, or our own write coming back from the system clipboard
+    LOG_DEBUG("clipboard (%s) from %s unchanged", m_name.c_str(), source);
+    return;
+  }
+
+  std::string dropped;
+  auto fitted = ClipboardItem::fitWithin(item, m_maxBytes, &dropped);
+  if (!fitted) {
+    LOG_INFO(
+        "diag: clipboard from %s is %zu B, over the %zu B limit even as text, not shared", source, item->size(),
+        m_maxBytes
+    );
+    return;
+  }
+  if (fitted != item) {
+    LOG_INFO("diag: clipboard from %s over the %zu B limit, left out %s", source, m_maxBytes, dropped.c_str());
+    if (m_current && m_current->hash() == fitted->hash())
+      return;
+  }
+
+  m_current = fitted;
+  LOG_INFO("diag: clipboard (%s) from %s: %s", m_name.c_str(), source, m_current->describe().c_str());
+  if (m_recorder)
+    m_recorder(m_current, from);
+
+  if (from != nullptr && m_writeLocal)
+    m_writeLocal(m_current);
+
+  const bool urgent = (m_current->flags() & ClipboardItem::kPaste) != 0;
+  for (const auto &[peer, send] : m_peers) {
+    if (peer != from && send)
+      send(m_current, urgent);
+  }
+}

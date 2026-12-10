@@ -55,6 +55,9 @@ Server::Server(ServerConfig &config, PrimaryClient *primaryClient, deskflow::Com
 
   std::string primaryName = getName(primaryClient);
 
+  // fork (clipboard v2): items from clients go into the primary's clipboard
+  m_clipboardHub.setLocalWriter([this](ClipboardItemPtr item) { m_primaryClient->sendClipboardItem(std::move(item), false); });
+
   // clear clipboards
   for (auto &clipboard : m_clipboards) {
     clipboard.m_clipboardOwner = primaryName;
@@ -1241,46 +1244,32 @@ bool Server::hasLegacyClipboardClient() const
 
 void Server::onClipboardItem(BaseClientProxy *from, ClipboardItemPtr item)
 {
-  // fork (clipboard v2)
+  // fork (clipboard v2): from the primary it is a local copy; from a client
+  // the hub writes it to the primary and forwards it to the other v2 clients
   if (!m_enableClipboard || m_maximumClipboardSize == 0 || !item || !m_clientSet.contains(from)) {
     return;
   }
-
-  if (item->data.size() > getMaximumClipboardSizeBytes()) {
-    LOG_WARN(
-        "clipboard from \"%s\" is %zu B, over the %zu B limit, not sharing it", getName(from).c_str(),
-        item->data.size(), getMaximumClipboardSizeBytes()
-    );
-    return;
-  }
-
-  if (m_clipboardItem && m_clipboardItem->hash == item->hash) {
-    LOG_DEBUG("clipboard from \"%s\" unchanged", getName(from).c_str());
-    return;
-  }
-  m_clipboardItem = item;
-  LOG_INFO("diag: clipboard from \"%s\": %s", getName(from).c_str(), item->describe().c_str());
-
-  if (from != m_primaryClient) {
-    Clipboard clipboard;
-    clipboard.unmarshall(item->data, 0);
-    m_primaryClient->setClipboardDirty(kClipboardClipboard, true);
-    m_primaryClient->setClipboard(kClipboardClipboard, &clipboard);
-  }
-
-  const bool urgent = (item->flags & ClipboardItem::kPaste) != 0;
-  for (const auto &[name, client] : m_clients) {
-    if (client != from && client != m_primaryClient && client->isClipboardV2()) {
-      client->sendClipboardItem(item, urgent);
-    }
+  m_clipboardHub.setMaxBytes(getMaximumClipboardSizeBytes());
+  if (from == m_primaryClient) {
+    m_clipboardHub.onLocalItem(std::move(item));
+  } else {
+    m_clipboardHub.onPeerItem(from, std::move(item));
   }
 }
 
 void Server::onClipboardV2Client(BaseClientProxy *client)
 {
-  if (m_enableClipboard && m_clipboardItem) {
-    client->sendClipboardItem(m_clipboardItem, false);
+  m_clipboardHub.addPeer(client, [client](ClipboardItemPtr item, bool urgent) {
+    client->sendClipboardItem(std::move(item), urgent);
+  });
+  if (m_enableClipboard) {
+    m_clipboardHub.sendCurrentTo(client);
   }
+}
+
+bool Server::supportsClipboardItems() const
+{
+  return m_primaryClient->supportsClipboardItems();
 }
 
 void Server::handleClipboardChanged(const Event &event, BaseClientProxy *client)
@@ -2053,6 +2042,7 @@ bool Server::removeClient(BaseClientProxy *client)
   m_events->removeHandler(ClipboardGrabbed, client->getEventTarget());
   m_events->removeHandler(ClipboardChanged, client->getEventTarget());
   m_events->removeHandler(ClipboardItemReady, client->getEventTarget());
+  m_clipboardHub.removePeer(client);
 
   // remove from list
   m_clients.erase(getName(client));

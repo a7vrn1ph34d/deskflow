@@ -209,6 +209,16 @@ void Computer::setClipboard(ClipboardID id, const IClipboard *clipboard)
   m_computer->setClipboard(id, clipboard);
 }
 
+bool Computer::supportsClipboardItems() const
+{
+  return m_computer->supportsClipboardItems();
+}
+
+void Computer::setClipboardItem(ClipboardItemPtr item)
+{
+  m_computer->setClipboardItem(std::move(item));
+}
+
 void Computer::grabClipboard(ClipboardID id)
 {
   m_computer->setClipboard(id, nullptr);

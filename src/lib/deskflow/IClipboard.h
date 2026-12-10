@@ -51,8 +51,6 @@ public:
     Text,        //!< Text format, UTF-8, newline is LF
     HTML,        //!< HTML format, HTML fragment, UTF-8, newline is LF
     Bitmap,      //!< Bitmap format, BMP 24/32bpp, BI_RGB
-    PNG,         //!< fork (clipboard v2): PNG file bytes as copied
-    JPEG,        //!< fork (clipboard v2): JPEG file bytes as copied
     TotalFormats //!< The number of clipboard formats supported
   };
 

@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "deskflow/ClipboardItem.h"
 #include "deskflow/ClipboardTypes.h"
 #include "deskflow/IComputer.h"
 #include "deskflow/KeyTypes.h"
@@ -91,6 +92,11 @@ public:
   soon after an enter().
   */
   void setClipboard(ClipboardID, const IClipboard *);
+
+  //! fork (clipboard v2): see IPlatformComputer::supportsClipboardItems()
+  bool supportsClipboardItems() const;
+  //! fork (clipboard v2): put \p item into the system clipboard
+  void setClipboardItem(ClipboardItemPtr item);
 
   //! Grab clipboard
   /*!

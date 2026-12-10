@@ -114,6 +114,10 @@ public:
   void setClipboard(ClipboardID, const IClipboard *) override;
   void grabClipboard(ClipboardID) override;
   void setClipboardDirty(ClipboardID, bool) override;
+  //! fork (clipboard v2): the server's item goes into this computer's clipboard
+  void sendClipboardItem(ClipboardItemPtr item, bool urgent) override;
+  //! fork (clipboard v2): this computer can read and write clipboard items
+  bool supportsClipboardItems() const;
   void keyDown(KeyID, KeyModifierMask, KeyButton, const std::string &) override;
   void keyRepeat(KeyID, KeyModifierMask, int32_t count, KeyButton, const std::string &) override;
   void keyUp(KeyID, KeyModifierMask, KeyButton) override;
