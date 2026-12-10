@@ -8,6 +8,7 @@
 #pragma once
 
 #include "platform/GnomeMagnifier.h"
+#include "platform/UinputActivity.h"
 #include "platform/UinputTouchpad.h"
 #include "deskflow/IComputer.h"
 #include "deskflow/PlatformComputer.h"
@@ -170,6 +171,8 @@ private:
   ei_device *m_eiPointer = nullptr;
   // fork: virtual touchpad for trackpad gestures (secondary only)
   mutable std::unique_ptr<deskflow::UinputTouchpad> m_touchpad;
+  // fork: relayed input counts as user activity in GNOME (secondary only)
+  std::unique_ptr<deskflow::UinputActivity> m_activity;
   ei_device *m_eiKeyboard = nullptr;
   ei_device *m_eiAbs = nullptr;
 
