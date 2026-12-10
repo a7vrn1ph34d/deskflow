@@ -833,6 +833,11 @@ void OSXComputer::disable()
     m_axTimer = nullptr;
   }
 
+  // fork: never leave macOS without its system shortcuts
+  if (m_isPrimary) {
+    setGlobalHotKeysEnabled(true);
+  }
+
   m_isOnComputer = m_isPrimary;
 }
 
@@ -845,6 +850,9 @@ void OSXComputer::enter()
     // re-couple the mouse to the cursor, undoing the capture from leave()
     CGAssociateMouseAndMouseCursorPosition(true);
     setZeroSuppressionInterval();
+
+    // fork: give macOS its system shortcuts back (see leave())
+    setGlobalHotKeysEnabled(true);
   } else {
     // reset buttons
     m_buttonState.reset();
@@ -879,6 +887,13 @@ void OSXComputer::leave()
     // a client (onMouseMove reads raw deltas instead). must follow hideCursor(),
     // which re-associates. re-coupled in enter()/disable().
     CGAssociateMouseAndMouseCursorPosition(false);
+
+    // fork: while on a client, macOS must not act on its own system shortcuts
+    // (Control+arrows switch Spaces, Mission Control, Spotlight, ...): the
+    // WindowServer matches them before any event tap, so they never reached the
+    // client. Synergy did this until 2009 (commented out in e69caf4d8). The mode
+    // belongs to our WindowServer connection, so it reverts if we exit or crash.
+    setGlobalHotKeysEnabled(false);
   }
 
   // now off computer
@@ -2019,93 +2034,75 @@ bool OSXComputer::checkAXPermissions()
 // CoreGraphics private API (OSX 10.3)
 // Source: http://ichiro.nnip.org/osx/Cocoa/GlobalHotkey.html
 //
-// We load the functions dynamically because they're not available in
-// older SDKs.  We don't use weak linking because we want users of
-// older SDKs to build an app that works on newer systems and older
-// SDKs will not provide the symbols.
+// fork: re-enabled 2026-12. The old NSAddressOfSymbol lookup stopped working in
+// 10.5, which is why this block was compiled out; dlsym still finds the
+// functions (checked on macOS 27). The mode belongs to our WindowServer
+// connection, so macOS restores its shortcuts if Deskflow exits or crashes.
 //
-// FIXME: This is hosed as of OS 10.5; patches to repair this are
-// a good thing.
-//
-#if 0
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-typedef int CGSConnection;
-typedef enum {
+namespace {
+using CGSConnection = int;
+enum CGSGlobalHotKeyOperatingMode : int
+{
   CGSGlobalHotKeyEnable = 0,
   CGSGlobalHotKeyDisable = 1,
-} CGSGlobalHotKeyOperatingMode;
+};
+using CGSDefaultConnection_t = CGSConnection (*)();
+using CGSGetGlobalHotKeyOperatingMode_t = CGError (*)(CGSConnection, CGSGlobalHotKeyOperatingMode *);
+using CGSSetGlobalHotKeyOperatingMode_t = CGError (*)(CGSConnection, CGSGlobalHotKeyOperatingMode);
 
-extern CGSConnection _CGSDefaultConnection(void) WEAK_IMPORT_ATTRIBUTE;
-extern CGError CGSGetGlobalHotKeyOperatingMode(CGSConnection connection, CGSGlobalHotKeyOperatingMode *mode) WEAK_IMPORT_ATTRIBUTE;
-extern CGError CGSSetGlobalHotKeyOperatingMode(CGSConnection connection, CGSGlobalHotKeyOperatingMode mode) WEAK_IMPORT_ATTRIBUTE;
-
-typedef CGSConnection (*_CGSDefaultConnection_t)(void);
-typedef CGError (*CGSGetGlobalHotKeyOperatingMode_t)(CGSConnection connection, CGSGlobalHotKeyOperatingMode *mode);
-typedef CGError (*CGSSetGlobalHotKeyOperatingMode_t)(CGSConnection connection, CGSGlobalHotKeyOperatingMode mode);
-
-static _CGSDefaultConnection_t				s__CGSDefaultConnection;
-static CGSGetGlobalHotKeyOperatingMode_t	s_CGSGetGlobalHotKeyOperatingMode;
-static CGSSetGlobalHotKeyOperatingMode_t	s_CGSSetGlobalHotKeyOperatingMode;
-
-#ifdef __cplusplus
-}
-#endif
-
-#define LOOKUP(name_)                                                                                                  \
-  s_##name_ = nullptr;                                                                                                 \
-  if (NSIsSymbolNameDefinedWithHint("_" #name_, "CoreGraphics")) {                                                     \
-    s_##name_ = (name_##_t)NSAddressOfSymbol(NSLookupAndBindSymbolWithHint("_" #name_, "CoreGraphics"));               \
-  }
+CGSDefaultConnection_t s__CGSDefaultConnection = nullptr;
+CGSGetGlobalHotKeyOperatingMode_t s_CGSGetGlobalHotKeyOperatingMode = nullptr;
+CGSSetGlobalHotKeyOperatingMode_t s_CGSSetGlobalHotKeyOperatingMode = nullptr;
+} // namespace
 
 bool OSXComputer::isGlobalHotKeyOperatingModeAvailable()
 {
   if (!s_testedForGHOM) {
     s_testedForGHOM = true;
-    LOOKUP(_CGSDefaultConnection);
-    LOOKUP(CGSGetGlobalHotKeyOperatingMode);
-    LOOKUP(CGSSetGlobalHotKeyOperatingMode);
-    s_hasGHOM = (s__CGSDefaultConnection != nullptr &&
-                 s_CGSGetGlobalHotKeyOperatingMode != nullptr &&
-                 s_CGSSetGlobalHotKeyOperatingMode != nullptr);
+    void *cg = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_LAZY);
+    if (cg != nullptr) {
+      s__CGSDefaultConnection = reinterpret_cast<CGSDefaultConnection_t>(dlsym(cg, "_CGSDefaultConnection"));
+      s_CGSGetGlobalHotKeyOperatingMode =
+          reinterpret_cast<CGSGetGlobalHotKeyOperatingMode_t>(dlsym(cg, "CGSGetGlobalHotKeyOperatingMode"));
+      s_CGSSetGlobalHotKeyOperatingMode =
+          reinterpret_cast<CGSSetGlobalHotKeyOperatingMode_t>(dlsym(cg, "CGSSetGlobalHotKeyOperatingMode"));
+    }
+    s_hasGHOM =
+        (s__CGSDefaultConnection != nullptr && s_CGSGetGlobalHotKeyOperatingMode != nullptr &&
+         s_CGSSetGlobalHotKeyOperatingMode != nullptr);
+    if (!s_hasGHOM) {
+      LOG_WARN("cannot toggle macOS system shortcuts: CGSSetGlobalHotKeyOperatingMode unavailable");
+    }
   }
   return s_hasGHOM;
 }
 
 void OSXComputer::setGlobalHotKeysEnabled(bool enabled)
 {
-  if (isGlobalHotKeyOperatingModeAvailable()) {
-    CGSConnection conn = s__CGSDefaultConnection();
-
-    CGSGlobalHotKeyOperatingMode mode;
-    s_CGSGetGlobalHotKeyOperatingMode(conn, &mode);
-
-    if (enabled && mode == CGSGlobalHotKeyDisable) {
-      s_CGSSetGlobalHotKeyOperatingMode(conn, CGSGlobalHotKeyEnable);
-    }
-    else if (!enabled && mode == CGSGlobalHotKeyEnable) {
-      s_CGSSetGlobalHotKeyOperatingMode(conn, CGSGlobalHotKeyDisable);
-    }
+  if (!isGlobalHotKeyOperatingModeAvailable()) {
+    return;
+  }
+  const CGSConnection conn = s__CGSDefaultConnection();
+  CGSGlobalHotKeyOperatingMode mode = CGSGlobalHotKeyEnable;
+  s_CGSGetGlobalHotKeyOperatingMode(conn, &mode);
+  if (enabled && mode == CGSGlobalHotKeyDisable) {
+    s_CGSSetGlobalHotKeyOperatingMode(conn, CGSGlobalHotKeyEnable);
+    LOG_INFO("diag: macOS system shortcuts on");
+  } else if (!enabled && mode == CGSGlobalHotKeyEnable) {
+    s_CGSSetGlobalHotKeyOperatingMode(conn, CGSGlobalHotKeyDisable);
+    LOG_INFO("diag: macOS system shortcuts off while on a client");
   }
 }
 
 bool OSXComputer::getGlobalHotKeysEnabled()
 {
-  CGSGlobalHotKeyOperatingMode mode;
+  CGSGlobalHotKeyOperatingMode mode = CGSGlobalHotKeyEnable;
   if (isGlobalHotKeyOperatingModeAvailable()) {
-    CGSConnection conn = s__CGSDefaultConnection();
-    s_CGSGetGlobalHotKeyOperatingMode(conn, &mode);
+    s_CGSGetGlobalHotKeyOperatingMode(s__CGSDefaultConnection(), &mode);
   }
-  else {
-    mode = CGSGlobalHotKeyEnable;
-  }
-  return (mode == CGSGlobalHotKeyEnable);
+  return mode == CGSGlobalHotKeyEnable;
 }
-
-#endif
 
 //
 // OSXComputer::HotKeyItem
