@@ -2165,7 +2165,7 @@ namespace {
 bool isShortcutLike(CGEventRef event)
 {
   static const CGEventFlags s_shortcutMods = kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
-  if ((CGEventGetFlags(event) & s_shortcutMods) != 0) {
+  if (((CGEventGetFlags(event) | CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState)) & s_shortcutMods) != 0) {
     return true;
   }
   switch (CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode)) {
@@ -2199,9 +2199,10 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
     if (pid != 0 && pid != s_ownPid) {
       if (type == kCGEventKeyDown && isShortcutLike(event)) {
         LOG_INFO(
-            "diag: HID-level posted key (key %lld, flags 0x%llx) from pid %lld went to the client",
+            "diag: HID-level posted key (key %lld, flags 0x%llx, HID state 0x%llx) from pid %lld went to the client",
             (long long)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode),
-            (unsigned long long)CGEventGetFlags(event), (long long)pid
+            (unsigned long long)CGEventGetFlags(event),
+            (unsigned long long)CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState), (long long)pid
         );
       }
       computer->onSyntheticKey(event);
@@ -2330,26 +2331,19 @@ CGEventRef OSXComputer::handleCGSessionEvent(CGEventTapProxy, CGEventType type, 
   return nullptr;
 }
 
-void OSXComputer::sendModifierFlags(CGEventFlags flags)
-{
-  // fork: make the client's modifiers match flags (through the normal
-  // modifier tracking, as if the modifier keys changed)
-  CGEventRef e = CGEventCreate(nullptr);
-  CGEventSetType(e, kCGEventFlagsChanged);
-  CGEventSetFlags(e, flags);
-  onKey(e);
-  CFRelease(e);
-}
-
 void OSXComputer::onSyntheticKey(CGEventRef event)
 {
-  // fork: a posted shortcut carries its modifiers only as flags on the key
-  // event (no modifier key events), so press them first and restore the
-  // physically held ones after the key goes up.
+  // fork: a key posted by a program while the cursor is on the client. Its
+  // modifiers come one of two ways: as flags on the key event (posted at the
+  // session level), or set in the HID system state beforehand with no
+  // modifier key events (Logi Options+ at the HID level: the arrow it posts
+  // for Control+Up carries no flags). Either way the client never saw those
+  // modifiers go down, so press the union for the key and restore the
+  // client's previous modifiers once it goes up.
   static const CGEventFlags s_mods =
       kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
-  const CGEventFlags flags = CGEventGetFlags(event) & s_mods;
-  const CGEventFlags held = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & s_mods;
+  const CGEventFlags flags =
+      (CGEventGetFlags(event) | CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState)) & s_mods;
   const bool down = CGEventGetType(event) == kCGEventKeyDown;
   const auto keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
 
@@ -2362,12 +2356,21 @@ void OSXComputer::onSyntheticKey(CGEventRef event)
     return;
   }
 
-  if (down && flags != held) {
-    sendModifierFlags(flags);
-  }
-  onKey(event);
-  if (!down && flags != held) {
-    sendModifierFlags(held);
+  if (down) {
+    const KeyModifierMask before = getActiveModifiers();
+    const KeyModifierMask wanted = m_keyState->mapModifiersFromOSX(flags);
+    if (wanted != before) {
+      m_keyState->handleModifierKeys(getEventTarget(), before, wanted);
+      m_syntheticRestore = before;
+      m_hasSyntheticRestore = true;
+    }
+    onKey(event);
+  } else {
+    onKey(event);
+    if (m_hasSyntheticRestore) {
+      m_keyState->handleModifierKeys(getEventTarget(), getActiveModifiers(), m_syntheticRestore);
+      m_hasSyntheticRestore = false;
+    }
   }
 }
 

@@ -190,7 +190,9 @@ private:
   // the cursor is on a client, such input goes to the client, not to macOS.
   static CGEventRef handleCGSessionEvent(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon);
   void onSyntheticKey(CGEventRef event);
-  void sendModifierFlags(CGEventFlags flags);
+  // fork: client modifiers to restore after a posted key goes up (onSyntheticKey)
+  KeyModifierMask m_syntheticRestore = 0;
+  bool m_hasSyntheticRestore = false;
   static CGEventRef
   handleCGInputEventSecondary(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon);
 
