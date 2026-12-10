@@ -908,6 +908,7 @@ void OSXComputer::leave()
     // client. Synergy did this until 2009 (commented out in e69caf4d8). The mode
     // belongs to our WindowServer connection, so it reverts if we exit or crash.
     setGlobalHotKeysEnabled(false);
+    moveSessionTapToFront();
   }
 
   // now off computer
@@ -1550,6 +1551,75 @@ void OSXComputer::sendTouchFrame(bool atStart) const
       EventTypes::PrimaryComputerTouch,
       TouchInfo::alloc(mm100(m_touchWidthMm), mm100(m_touchHeightMm), fingers.data(), count)
   );
+}
+
+void OSXComputer::sendBrightnessKey(bool up, bool down) const
+{
+  m_keyState->sendKeyEvent(
+      getEventTarget(), down, false, up ? kKeyBrightnessUp : kKeyBrightnessDown, m_keyState->getActiveModifiers(), 1, 0
+  );
+}
+
+void OSXComputer::moveSessionTapToFront()
+{
+  if (!m_sessionTapPort || !m_eventTapRunLoop) {
+    return;
+  }
+  if (CFRunLoopGetCurrent() != m_eventTapRunLoop) {
+    CFRunLoopPerformBlock(m_eventTapRunLoop, kCFRunLoopDefaultMode, ^{
+      moveSessionTapToFront();
+    });
+    CFRunLoopWakeUp(m_eventTapRunLoop);
+    return;
+  }
+  // taps are called newest first; find a filtering session tap of another
+  // program that was added after ours
+  const pid_t ownPid = getpid();
+  uint32_t count = 0;
+  CGGetEventTapList(0, nullptr, &count);
+  std::vector<CGEventTapInformation> taps(count);
+  CGGetEventTapList(count, taps.data(), &count);
+  std::string ahead;
+  for (uint32_t i = 0; i < count; ++i) {
+    const auto &tap = taps[i];
+    if (tap.tapPoint != kCGSessionEventTap || !tap.enabled || tap.options == kCGEventTapOptionListenOnly) {
+      continue;
+    }
+    if (tap.tappingProcess == ownPid) {
+      break;
+    }
+    if (tap.eventsOfInterest & CGEventMaskBit(kCGEventKeyDown)) {
+      char name[64] = "";
+      proc_name(tap.tappingProcess, name, sizeof(name));
+      ahead = name;
+      break;
+    }
+  }
+  if (ahead.empty()) {
+    return;
+  }
+  CFMachPortRef port = CGEventTapCreate(
+      kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, kCGEventMaskForAllEvents,
+      handleCGSessionEvent, this
+  );
+  CFRunLoopSourceRef source = port ? CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) : nullptr;
+  if (!source) {
+    LOG_WARN("could not move the session event tap ahead of %s", ahead.c_str());
+    if (port) {
+      CFMachPortInvalidate(port);
+      CFRelease(port);
+    }
+    return;
+  }
+  CFRunLoopAddSource(m_eventTapRunLoop, source, kCFRunLoopDefaultMode);
+  CGEventTapEnable(m_sessionTapPort, false);
+  CFRunLoopRemoveSource(m_eventTapRunLoop, m_sessionTapRLSR, kCFRunLoopDefaultMode);
+  CFMachPortInvalidate(m_sessionTapPort);
+  CFRelease(m_sessionTapRLSR);
+  CFRelease(m_sessionTapPort);
+  m_sessionTapPort = port;
+  m_sessionTapRLSR = source;
+  LOG_INFO("diag: session event tap moved ahead of %s", ahead.c_str());
 }
 
 void OSXComputer::onPostedZoomGesture(CGEventRef event)
@@ -2361,9 +2431,22 @@ CGEventRef OSXComputer::handleCGSessionEvent(CGEventTapProxy, CGEventType type, 
   }
   switch (type) {
   case kCGEventKeyDown:
-  case kCGEventKeyUp:
+  case kCGEventKeyUp: {
+    const int64_t keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    if (keycode == kVK_F14 || keycode == kVK_F15) {
+      computer->sendBrightnessKey(keycode == kVK_F15, type == kCGEventKeyDown);
+      if (type == kCGEventKeyDown) {
+        LOG_INFO(
+            "diag: posted F%d (macOS brightness %s) from pid %lld went to the client as brightness %s",
+            keycode == kVK_F15 ? 15 : 14, keycode == kVK_F15 ? "up" : "down",
+            (long long)CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID), keycode == kVK_F15 ? "up" : "down"
+        );
+      }
+      return nullptr;
+    }
     computer->onSyntheticKey(event);
     break;
+  }
   case kCGEventFlagsChanged:
     computer->onKey(event);
     break;
