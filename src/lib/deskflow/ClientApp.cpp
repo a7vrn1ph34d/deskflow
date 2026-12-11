@@ -11,6 +11,7 @@
 #include "base/Event.h"
 #include "base/IEventQueue.h"
 #include "base/Log.h"
+#include "base/ThreadPriority.h"
 #include "client/Client.h"
 #include "common/ExitCodes.h"
 #include "common/PlatformInfo.h"
@@ -321,6 +322,7 @@ int ClientApp::mainLoop()
   // create socket multiplexer.  this must happen after daemonization
   // on unix because threads evaporate across a fork().
   setSocketMultiplexer(std::make_unique<SocketMultiplexer>());
+  deskflow::threadPriority::raiseCurrentThread("event loop"); // fork
 
   // start client, etc
   startNode();

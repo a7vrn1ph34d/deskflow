@@ -35,9 +35,12 @@
 #include "platform/OSXPasteboardSync.h"
 #include "platform/OSXScreenSaver.h"
 #include "deskflow/TouchFrame.h"
+#include "base/ThreadPriority.h"
 
 #include <AppKit/NSEvent.h>
 #include <AppKit/NSTouch.h>
+#include <AppKit/NSWorkspace.h>
+#include <AppKit/NSRunningApplication.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -82,8 +85,23 @@ std::string getProcessName(int pid);
 
 // TODO: upgrade deprecated function usage in these functions.
 void setZeroSuppressionInterval();
+
+namespace {
+// fork: private CGEvent fields of gesture events (same numbers as Hammerspoon's
+// hs.eventtap.event.properties; checked on macOS 27 with Options+ zoom:
+// 113 is the per-event magnification, +zoom in / -zoom out; 132 the phase).
+constexpr CGEventType kCGEventGesture = static_cast<CGEventType>(29);
+constexpr CGEventField kCGEventGestureHIDType = static_cast<CGEventField>(110);
+constexpr CGEventField kCGEventGestureZoomValue = static_cast<CGEventField>(113);
+constexpr CGEventField kCGEventGesturePhase = static_cast<CGEventField>(132);
+constexpr int64_t kGestureHIDTypeZoom = 8;
+constexpr int64_t kGesturePhaseBegan = 1;
+constexpr int64_t kGesturePhaseEnded = 4;
+constexpr int64_t kGesturePhaseCancelled = 8;
+} // namespace
 void avoidSupression();
 void logCursorVisibility();
+void logCursorShownOffComputer();
 void avoidHesitatingCursor();
 
 //
@@ -761,6 +779,7 @@ void OSXComputer::enable()
       // Use a semaphore to ensure m_eventTapRunLoop is set before enable() returns.
       auto sem = dispatch_semaphore_create(0);
       m_eventTapThread = std::thread([this, sem]() {
+        deskflow::threadPriority::raiseCurrentThread("event tap"); // fork
         m_eventTapRunLoop = CFRunLoopGetCurrent();
         CFRunLoopAddSource(m_eventTapRunLoop, m_eventTapRLSR, kCFRunLoopDefaultMode);
         if (m_sessionTapRLSR) {
@@ -834,6 +853,11 @@ void OSXComputer::disable()
     m_axTimer = nullptr;
   }
 
+  // fork: never leave macOS without its system shortcuts
+  if (m_isPrimary) {
+    setGlobalHotKeysEnabled(true);
+  }
+
   m_isOnComputer = m_isPrimary;
 }
 
@@ -846,6 +870,9 @@ void OSXComputer::enter()
     // re-couple the mouse to the cursor, undoing the capture from leave()
     CGAssociateMouseAndMouseCursorPosition(true);
     setZeroSuppressionInterval();
+
+    // fork: give macOS its system shortcuts back (see leave())
+    setGlobalHotKeysEnabled(true);
   } else {
     // reset buttons
     m_buttonState.reset();
@@ -880,6 +907,14 @@ void OSXComputer::leave()
     // a client (onMouseMove reads raw deltas instead). must follow hideCursor(),
     // which re-associates. re-coupled in enter()/disable().
     CGAssociateMouseAndMouseCursorPosition(false);
+
+    // fork: while on a client, macOS must not act on its own system shortcuts
+    // (Control+arrows switch Spaces, Mission Control, Spotlight, ...): the
+    // WindowServer matches them before any event tap, so they never reached the
+    // client. Synergy did this until 2009 (commented out in e69caf4d8). The mode
+    // belongs to our WindowServer connection, so it reverts if we exit or crash.
+    setGlobalHotKeysEnabled(false);
+    moveSessionTapToFront();
   }
 
   // now off computer
@@ -1536,6 +1571,118 @@ void OSXComputer::sendTouchFrame(bool atStart) const
   );
 }
 
+void OSXComputer::sendBrightnessKey(bool up, bool down) const
+{
+  m_keyState->sendKeyEvent(
+      getEventTarget(), down, false, up ? kKeyBrightnessUp : kKeyBrightnessDown, m_keyState->getActiveModifiers(), 1, 0
+  );
+}
+
+void OSXComputer::moveSessionTapToFront()
+{
+  if (!m_sessionTapPort || !m_eventTapRunLoop) {
+    return;
+  }
+  if (CFRunLoopGetCurrent() != m_eventTapRunLoop) {
+    CFRunLoopPerformBlock(m_eventTapRunLoop, kCFRunLoopDefaultMode, ^{
+      moveSessionTapToFront();
+    });
+    CFRunLoopWakeUp(m_eventTapRunLoop);
+    return;
+  }
+  // taps are called newest first; find a filtering session tap of another
+  // program that was added after ours
+  const pid_t ownPid = getpid();
+  uint32_t count = 0;
+  CGGetEventTapList(0, nullptr, &count);
+  std::vector<CGEventTapInformation> taps(count);
+  CGGetEventTapList(count, taps.data(), &count);
+  std::string ahead;
+  for (uint32_t i = 0; i < count; ++i) {
+    const auto &tap = taps[i];
+    if (tap.tapPoint != kCGSessionEventTap || !tap.enabled || tap.options == kCGEventTapOptionListenOnly) {
+      continue;
+    }
+    if (tap.tappingProcess == ownPid) {
+      break;
+    }
+    if (tap.eventsOfInterest & CGEventMaskBit(kCGEventKeyDown)) {
+      char name[64] = "";
+      proc_name(tap.tappingProcess, name, sizeof(name));
+      ahead = name;
+      break;
+    }
+  }
+  if (ahead.empty()) {
+    return;
+  }
+  CFMachPortRef port = CGEventTapCreate(
+      kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, kCGEventMaskForAllEvents,
+      handleCGSessionEvent, this
+  );
+  CFRunLoopSourceRef source = port ? CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) : nullptr;
+  if (!source) {
+    LOG_WARN("could not move the session event tap ahead of %s", ahead.c_str());
+    if (port) {
+      CFMachPortInvalidate(port);
+      CFRelease(port);
+    }
+    return;
+  }
+  CFRunLoopAddSource(m_eventTapRunLoop, source, kCFRunLoopDefaultMode);
+  CGEventTapEnable(m_sessionTapPort, false);
+  CFRunLoopRemoveSource(m_eventTapRunLoop, m_sessionTapRLSR, kCFRunLoopDefaultMode);
+  CFMachPortInvalidate(m_sessionTapPort);
+  CFRelease(m_sessionTapRLSR);
+  CFRelease(m_sessionTapPort);
+  m_sessionTapPort = port;
+  m_sessionTapRLSR = source;
+  LOG_INFO("diag: session event tap moved ahead of %s", ahead.c_str());
+}
+
+void OSXComputer::onPostedZoomGesture(CGEventRef event)
+{
+  if (m_touchActive) {
+    return; // a real trackpad gesture is being forwarded; don't mix fingers
+  }
+  const int64_t phase = CGEventGetIntegerValueField(event, kCGEventGesturePhase);
+  if (phase == kGesturePhaseEnded || phase == kGesturePhaseCancelled) {
+    if (m_pinchActive) {
+      sendPinchFrame(false);
+      m_pinchActive = false;
+      LOG_INFO("diag: posted zoom gesture ended, pinch scale %.2f on the client", m_pinchScale);
+    }
+    return;
+  }
+  if (phase == kGesturePhaseBegan || !m_pinchActive) {
+    m_pinchActive = true;
+    m_pinchScale = 1.0;
+    sendPinchFrame(true);
+  }
+  m_pinchScale = std::clamp(m_pinchScale * (1.0 + CGEventGetDoubleValueField(event, kCGEventGestureZoomValue)), 0.2, 3.5);
+  sendPinchFrame(true);
+}
+
+void OSXComputer::sendPinchFrame(bool fingersDown) const
+{
+  // two fingers on a horizontal line through the pad centre, 27% of the pad
+  // width apart at scale 1; the client's touchpad reads their distance ratio
+  // as the pinch scale
+  using namespace deskflow::touch;
+  static constexpr double s_startSpacing = 0.27;
+  std::array<uint32_t, kMaxFingers> fingers{};
+  uint8_t count = 0;
+  if (fingersDown) {
+    const double half = s_startSpacing * m_pinchScale / 2.0;
+    fingers[count++] = pack(0, 0.5 - half, 0.5);
+    fingers[count++] = pack(1, 0.5 + half, 0.5);
+  }
+  const double widthMm = m_touchWidthMm > 0.0 ? m_touchWidthMm : 160.0;
+  const double heightMm = m_touchHeightMm > 0.0 ? m_touchHeightMm : 100.0;
+  const auto mm100 = [](double mm) { return static_cast<uint16_t>(std::clamp(mm * 100.0, 0.0, 32767.0)); };
+  sendEvent(EventTypes::PrimaryComputerTouch, TouchInfo::alloc(mm100(widthMm), mm100(heightMm), fingers.data(), count));
+}
+
 void OSXComputer::resetTouches()
 {
   m_touchFingerId.fill(-1);
@@ -2032,93 +2179,75 @@ bool OSXComputer::checkAXPermissions()
 // CoreGraphics private API (OSX 10.3)
 // Source: http://ichiro.nnip.org/osx/Cocoa/GlobalHotkey.html
 //
-// We load the functions dynamically because they're not available in
-// older SDKs.  We don't use weak linking because we want users of
-// older SDKs to build an app that works on newer systems and older
-// SDKs will not provide the symbols.
+// fork: re-enabled 2026-12. The old NSAddressOfSymbol lookup stopped working in
+// 10.5, which is why this block was compiled out; dlsym still finds the
+// functions (checked on macOS 27). The mode belongs to our WindowServer
+// connection, so macOS restores its shortcuts if Deskflow exits or crashes.
 //
-// FIXME: This is hosed as of OS 10.5; patches to repair this are
-// a good thing.
-//
-#if 0
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-typedef int CGSConnection;
-typedef enum {
+namespace {
+using CGSConnection = int;
+enum CGSGlobalHotKeyOperatingMode : int
+{
   CGSGlobalHotKeyEnable = 0,
   CGSGlobalHotKeyDisable = 1,
-} CGSGlobalHotKeyOperatingMode;
+};
+using CGSDefaultConnection_t = CGSConnection (*)();
+using CGSGetGlobalHotKeyOperatingMode_t = CGError (*)(CGSConnection, CGSGlobalHotKeyOperatingMode *);
+using CGSSetGlobalHotKeyOperatingMode_t = CGError (*)(CGSConnection, CGSGlobalHotKeyOperatingMode);
 
-extern CGSConnection _CGSDefaultConnection(void) WEAK_IMPORT_ATTRIBUTE;
-extern CGError CGSGetGlobalHotKeyOperatingMode(CGSConnection connection, CGSGlobalHotKeyOperatingMode *mode) WEAK_IMPORT_ATTRIBUTE;
-extern CGError CGSSetGlobalHotKeyOperatingMode(CGSConnection connection, CGSGlobalHotKeyOperatingMode mode) WEAK_IMPORT_ATTRIBUTE;
-
-typedef CGSConnection (*_CGSDefaultConnection_t)(void);
-typedef CGError (*CGSGetGlobalHotKeyOperatingMode_t)(CGSConnection connection, CGSGlobalHotKeyOperatingMode *mode);
-typedef CGError (*CGSSetGlobalHotKeyOperatingMode_t)(CGSConnection connection, CGSGlobalHotKeyOperatingMode mode);
-
-static _CGSDefaultConnection_t				s__CGSDefaultConnection;
-static CGSGetGlobalHotKeyOperatingMode_t	s_CGSGetGlobalHotKeyOperatingMode;
-static CGSSetGlobalHotKeyOperatingMode_t	s_CGSSetGlobalHotKeyOperatingMode;
-
-#ifdef __cplusplus
-}
-#endif
-
-#define LOOKUP(name_)                                                                                                  \
-  s_##name_ = nullptr;                                                                                                 \
-  if (NSIsSymbolNameDefinedWithHint("_" #name_, "CoreGraphics")) {                                                     \
-    s_##name_ = (name_##_t)NSAddressOfSymbol(NSLookupAndBindSymbolWithHint("_" #name_, "CoreGraphics"));               \
-  }
+CGSDefaultConnection_t s__CGSDefaultConnection = nullptr;
+CGSGetGlobalHotKeyOperatingMode_t s_CGSGetGlobalHotKeyOperatingMode = nullptr;
+CGSSetGlobalHotKeyOperatingMode_t s_CGSSetGlobalHotKeyOperatingMode = nullptr;
+} // namespace
 
 bool OSXComputer::isGlobalHotKeyOperatingModeAvailable()
 {
   if (!s_testedForGHOM) {
     s_testedForGHOM = true;
-    LOOKUP(_CGSDefaultConnection);
-    LOOKUP(CGSGetGlobalHotKeyOperatingMode);
-    LOOKUP(CGSSetGlobalHotKeyOperatingMode);
-    s_hasGHOM = (s__CGSDefaultConnection != nullptr &&
-                 s_CGSGetGlobalHotKeyOperatingMode != nullptr &&
-                 s_CGSSetGlobalHotKeyOperatingMode != nullptr);
+    void *cg = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_LAZY);
+    if (cg != nullptr) {
+      s__CGSDefaultConnection = reinterpret_cast<CGSDefaultConnection_t>(dlsym(cg, "_CGSDefaultConnection"));
+      s_CGSGetGlobalHotKeyOperatingMode =
+          reinterpret_cast<CGSGetGlobalHotKeyOperatingMode_t>(dlsym(cg, "CGSGetGlobalHotKeyOperatingMode"));
+      s_CGSSetGlobalHotKeyOperatingMode =
+          reinterpret_cast<CGSSetGlobalHotKeyOperatingMode_t>(dlsym(cg, "CGSSetGlobalHotKeyOperatingMode"));
+    }
+    s_hasGHOM =
+        (s__CGSDefaultConnection != nullptr && s_CGSGetGlobalHotKeyOperatingMode != nullptr &&
+         s_CGSSetGlobalHotKeyOperatingMode != nullptr);
+    if (!s_hasGHOM) {
+      LOG_WARN("cannot toggle macOS system shortcuts: CGSSetGlobalHotKeyOperatingMode unavailable");
+    }
   }
   return s_hasGHOM;
 }
 
 void OSXComputer::setGlobalHotKeysEnabled(bool enabled)
 {
-  if (isGlobalHotKeyOperatingModeAvailable()) {
-    CGSConnection conn = s__CGSDefaultConnection();
-
-    CGSGlobalHotKeyOperatingMode mode;
-    s_CGSGetGlobalHotKeyOperatingMode(conn, &mode);
-
-    if (enabled && mode == CGSGlobalHotKeyDisable) {
-      s_CGSSetGlobalHotKeyOperatingMode(conn, CGSGlobalHotKeyEnable);
-    }
-    else if (!enabled && mode == CGSGlobalHotKeyEnable) {
-      s_CGSSetGlobalHotKeyOperatingMode(conn, CGSGlobalHotKeyDisable);
-    }
+  if (!isGlobalHotKeyOperatingModeAvailable()) {
+    return;
+  }
+  const CGSConnection conn = s__CGSDefaultConnection();
+  CGSGlobalHotKeyOperatingMode mode = CGSGlobalHotKeyEnable;
+  s_CGSGetGlobalHotKeyOperatingMode(conn, &mode);
+  if (enabled && mode == CGSGlobalHotKeyDisable) {
+    s_CGSSetGlobalHotKeyOperatingMode(conn, CGSGlobalHotKeyEnable);
+    LOG_INFO("diag: macOS system shortcuts on");
+  } else if (!enabled && mode == CGSGlobalHotKeyEnable) {
+    s_CGSSetGlobalHotKeyOperatingMode(conn, CGSGlobalHotKeyDisable);
+    LOG_INFO("diag: macOS system shortcuts off while on a client");
   }
 }
 
 bool OSXComputer::getGlobalHotKeysEnabled()
 {
-  CGSGlobalHotKeyOperatingMode mode;
+  CGSGlobalHotKeyOperatingMode mode = CGSGlobalHotKeyEnable;
   if (isGlobalHotKeyOperatingModeAvailable()) {
-    CGSConnection conn = s__CGSDefaultConnection();
-    s_CGSGetGlobalHotKeyOperatingMode(conn, &mode);
+    s_CGSGetGlobalHotKeyOperatingMode(s__CGSDefaultConnection(), &mode);
   }
-  else {
-    mode = CGSGlobalHotKeyEnable;
-  }
-  return (mode == CGSGlobalHotKeyEnable);
+  return mode == CGSGlobalHotKeyEnable;
 }
-
-#endif
 
 //
 // OSXComputer::HotKeyItem
@@ -2171,9 +2300,75 @@ OSXComputer::handleCGInputEventSecondary(CGEventTapProxy proxy, CGEventType type
 }
 
 // Quartz event tap support
+namespace {
+
+// fork: a key worth naming in the diag log. Only shortcuts (Command, Control or
+// Option held) and keys that type no text, so the log never records typing.
+bool isShortcutLike(CGEventRef event)
+{
+  static const CGEventFlags s_shortcutMods = kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
+  if (((CGEventGetFlags(event) | CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState)) & s_shortcutMods) != 0) {
+    return true;
+  }
+  switch (CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode)) {
+  case 0x24: // return
+  case 0x30: // tab
+  case 0x33: // delete
+  case 0x35: // escape
+  case 0x7B: // left
+  case 0x7C: // right
+  case 0x7D: // down
+  case 0x7E: // up
+    return true;
+  default:
+    return false;
+  }
+}
+
+} // namespace
+
 CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon)
 {
   OSXComputer *computer = (OSXComputer *)refcon;
+
+  // fork: a key posted by a program at the HID level (Logi Options+ posts
+  // the shortcut a mouse button is mapped to here) is not complete yet when
+  // it passes this tap: Options+ adds the shortcut's modifiers in its own HID
+  // tap, which comes after ours (the arrow for Control+Up passes here with no
+  // Control). So let it go on; handleCGSessionEvent, at the head of the
+  // session level, forwards it to the client and keeps it from macOS.
+  // Hardware keys have no source pid.
+  if (!computer->m_isOnComputer && computer->m_isPrimary && (type == kCGEventKeyDown || type == kCGEventKeyUp)) {
+    static const int64_t s_ownPid = getpid();
+    const int64_t pid = CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID);
+    if (pid != 0 && pid != s_ownPid && computer->m_sessionTapPort != nullptr) {
+      return event;
+    }
+    if (pid != 0 && pid != s_ownPid) {
+      if (type == kCGEventKeyDown && isShortcutLike(event)) {
+        LOG_INFO(
+            "diag: HID-level posted key (key %lld, flags 0x%llx, HID state 0x%llx) from pid %lld went to the client",
+            (long long)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode),
+            (unsigned long long)CGEventGetFlags(event),
+            (unsigned long long)CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState), (long long)pid
+        );
+      }
+      computer->onSyntheticKey(event);
+      return nullptr;
+    }
+  }
+
+  // fork: Logi Options+ "zoom" (a mouse button held and dragged up/down) posts
+  // magnify gesture events (NSEventTypeGesture, HID type 8). On a client they
+  // become a pinch on the client's touchpad, as a trackpad pinch does.
+  if (!computer->m_isOnComputer && computer->m_isPrimary && type == kCGEventGesture) {
+    static const int64_t s_ownPid = getpid();
+    const int64_t pid = CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID);
+    if (pid != 0 && pid != s_ownPid && CGEventGetIntegerValueField(event, kCGEventGestureHIDType) == kGestureHIDTypeZoom) {
+      computer->onPostedZoomGesture(event);
+      return nullptr;
+    }
+  }
 
   switch (type) {
   case kCGEventLeftMouseDown:
@@ -2193,6 +2388,9 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
     // off-computer the cursor is frozen (see leave()), so fall through to consume
     // the move below instead of returning (leaking) it to local apps.
     computer->onMouseMove(event);
+    if (!computer->m_isOnComputer && computer->m_isPrimary) {
+      logCursorShownOffComputer();
+    }
     break;
   case kCGEventScrollWheel:
     computer->onScrollEvent(event);
@@ -2260,9 +2458,22 @@ CGEventRef OSXComputer::handleCGSessionEvent(CGEventTapProxy, CGEventType type, 
   }
   switch (type) {
   case kCGEventKeyDown:
-  case kCGEventKeyUp:
+  case kCGEventKeyUp: {
+    const int64_t keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    if (keycode == kVK_F14 || keycode == kVK_F15) {
+      computer->sendBrightnessKey(keycode == kVK_F15, type == kCGEventKeyDown);
+      if (type == kCGEventKeyDown) {
+        LOG_INFO(
+            "diag: posted F%d (macOS brightness %s) from pid %lld went to the client as brightness %s",
+            keycode == kVK_F15 ? 15 : 14, keycode == kVK_F15 ? "up" : "down",
+            (long long)CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID), keycode == kVK_F15 ? "up" : "down"
+        );
+      }
+      return nullptr;
+    }
     computer->onSyntheticKey(event);
     break;
+  }
   case kCGEventFlagsChanged:
     computer->onKey(event);
     break;
@@ -2285,7 +2496,7 @@ CGEventRef OSXComputer::handleCGSessionEvent(CGEventTapProxy, CGEventType type, 
     }
     break;
   }
-  if (type == kCGEventKeyDown || type == kCGEventOtherMouseDown || type == NX_SYSDEFINED) {
+  if ((type == kCGEventKeyDown && isShortcutLike(event)) || type == kCGEventOtherMouseDown || type == NX_SYSDEFINED) {
     LOG_INFO(
         "diag: posted input (type %d, key %lld, flags 0x%llx) from pid %lld went to the client", (int)type,
         (long long)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode),
@@ -2296,28 +2507,34 @@ CGEventRef OSXComputer::handleCGSessionEvent(CGEventTapProxy, CGEventType type, 
   return nullptr;
 }
 
-void OSXComputer::sendModifierFlags(CGEventFlags flags)
-{
-  // fork: make the client's modifiers match flags (through the normal
-  // modifier tracking, as if the modifier keys changed)
-  CGEventRef e = CGEventCreate(nullptr);
-  CGEventSetType(e, kCGEventFlagsChanged);
-  CGEventSetFlags(e, flags);
-  onKey(e);
-  CFRelease(e);
-}
-
 void OSXComputer::onSyntheticKey(CGEventRef event)
 {
-  // fork: a posted shortcut carries its modifiers only as flags on the key
-  // event (no modifier key events), so press them first and restore the
-  // physically held ones after the key goes up.
+  // fork: a key posted by a program while the cursor is on the client. Its
+  // modifiers come one of two ways: as flags on the key event (posted at the
+  // session level), or set in the HID system state beforehand with no
+  // modifier key events (Logi Options+ at the HID level: the arrow it posts
+  // for Control+Up carries no flags). Either way the client never saw those
+  // modifiers go down, so press the union for the key and restore the
+  // client's previous modifiers once it goes up.
   static const CGEventFlags s_mods =
       kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
-  const CGEventFlags flags = CGEventGetFlags(event) & s_mods;
-  const CGEventFlags held = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & s_mods;
+  CGEventFlags flags =
+      (CGEventGetFlags(event) | CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState)) & s_mods;
   const bool down = CGEventGetType(event) == kCGEventKeyDown;
   const auto keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+
+  // A plain F11 posted by a program is macOS's Show Desktop shortcut (Logi
+  // Options+ gesture button click, set to the F11 keystroke because its own
+  // Show Desktop action messages the Dock directly and cannot be caught).
+  // On the client F11 means full screen, so send Control+F11 instead, which
+  // homelab-intel-mbp binds to show desktop there. F11 typed on a keyboard
+  // has no source pid and never comes here.
+  if (keycode == kVK_F11 && flags == 0) {
+    flags = kCGEventFlagMaskControl;
+    if (down) {
+      LOG_INFO("diag: posted F11 (macOS Show Desktop) went to the client as Control+F11");
+    }
+  }
 
   // Command+Left/Right (Options+ back/forward) -> mouse buttons 4/5, which
   // mean back/forward on Linux (Ctrl+Left/Right there moves by word)
@@ -2328,12 +2545,21 @@ void OSXComputer::onSyntheticKey(CGEventRef event)
     return;
   }
 
-  if (down && flags != held) {
-    sendModifierFlags(flags);
-  }
-  onKey(event);
-  if (!down && flags != held) {
-    sendModifierFlags(held);
+  if (down) {
+    const KeyModifierMask before = getActiveModifiers();
+    const KeyModifierMask wanted = m_keyState->mapModifiersFromOSX(flags);
+    if (wanted != before) {
+      m_keyState->handleModifierKeys(getEventTarget(), before, wanted);
+      m_syntheticRestore = before;
+      m_hasSyntheticRestore = true;
+    }
+    onKey(event);
+  } else {
+    onKey(event);
+    if (m_hasSyntheticRestore) {
+      m_keyState->handleModifierKeys(getEventTarget(), getActiveModifiers(), m_syntheticRestore);
+      m_hasSyntheticRestore = false;
+    }
   }
 }
 
@@ -2508,6 +2734,26 @@ void avoidSupression()
   CGSetLocalEventsFilterDuringSupressionState(
       (kCGEventFilterMaskPermitLocalKeyboardEvents | kCGEventFilterMaskPermitSystemDefinedEvents),
       kCGEventSupressionStateRemoteMouseDrag
+  );
+}
+
+// fork: diagnostics for "both computers show a cursor" (2026-12-11). While the
+// cursor is on a client this computer's cursor should stay hidden; another app
+// can make it show again. Checked on every local mouse move while off this
+// computer (the event that would reveal it), logged only when it changes, with
+// the app in front.
+void logCursorShownOffComputer()
+{
+  static bool s_wasVisible = false;
+  const bool visible = CGCursorIsVisible();
+  if (visible == s_wasVisible) {
+    return;
+  }
+  s_wasVisible = visible;
+  NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+  LOG_INFO(
+      "diag: this computer's cursor %s while on a client (front app %s, pid %d)", visible ? "SHOWN" : "hidden again",
+      front ? front.localizedName.UTF8String : "?", front ? front.processIdentifier : 0
   );
 }
 

@@ -15,7 +15,10 @@
 #include <QString>
 #include <QTextStream>
 
-constexpr auto s_logFileSizeLimit = 1024 * 1024; //!< Max Log size before rotating (1Mb)
+// fork: keep about two weeks of diagnostics (upstream kept 1 MB + one old file,
+// about a day here): rotate at 16 MB, keep 8 old files (.1 newest .. .8 oldest).
+constexpr auto s_logFileSizeLimit = 16 * 1024 * 1024;
+constexpr int s_logFileKeep = 8;
 
 //
 // StopLogOutputter
@@ -137,9 +140,11 @@ bool FileLogOutputter::write(LogLevel::Level, const QString &message)
   file.close();
 
   if (file.size() > s_logFileSizeLimit) {
-    const auto oldFile = QStringLiteral("%1.1").arg(m_fileName);
-    QFile::remove(oldFile);
-    QFile::rename(m_fileName, oldFile);
+    QFile::remove(QStringLiteral("%1.%2").arg(m_fileName).arg(s_logFileKeep));
+    for (int i = s_logFileKeep - 1; i >= 1; --i) {
+      QFile::rename(QStringLiteral("%1.%2").arg(m_fileName).arg(i), QStringLiteral("%1.%2").arg(m_fileName).arg(i + 1));
+    }
+    QFile::rename(m_fileName, QStringLiteral("%1.1").arg(m_fileName));
   }
 
   return true;

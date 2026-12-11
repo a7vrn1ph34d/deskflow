@@ -11,6 +11,7 @@
 #include "arch/Arch.h"
 #include "base/IEventQueue.h"
 #include "base/Log.h"
+#include "base/ThreadPriority.h"
 #include "common/ExitCodes.h"
 #include "common/PlatformInfo.h"
 #include "common/Settings.h"
@@ -497,6 +498,7 @@ int ServerApp::mainLoop()
   // create socket multiplexer.  this must happen after daemonization
   // on unix because threads evaporate across a fork().
   setSocketMultiplexer(std::make_unique<SocketMultiplexer>());
+  deskflow::threadPriority::raiseCurrentThread("event loop"); // fork
 
   // if configuration has no computers then add this system
   // as the default

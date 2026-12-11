@@ -164,6 +164,8 @@ elseif(UNIX)
       UinputTouchpad.h
       GnomeMagnifier.cpp
       GnomeMagnifier.h
+      RtkitPriority.cpp
+      RtkitPriority.h
       UinputActivity.cpp
       UinputActivity.h
     )

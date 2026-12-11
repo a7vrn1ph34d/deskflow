@@ -21,6 +21,7 @@
 #include "platform/EiKeyState.h"
 #include "platform/PortalInputCapture.h"
 #include "platform/PortalRemoteDesktop.h"
+#include "platform/RtkitPriority.h"
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
 #include "platform/PortalClipboard.h"
 #endif
@@ -51,6 +52,7 @@ EiComputer::EiComputer(bool isPrimary, IEventQueue *events, bool usePortal)
       m_h{1},
       m_isOnComputer{isPrimary}
 {
+  deskflow::installRtkitThreadPriority(); // fork: highest scheduling for the input threads
   if (!isPrimary) {
     m_activity = std::make_unique<deskflow::UinputActivity>();
   }

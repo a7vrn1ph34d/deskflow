@@ -195,7 +195,21 @@ private:
   // the cursor is on a client, such input goes to the client, not to macOS.
   static CGEventRef handleCGSessionEvent(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon);
   void onSyntheticKey(CGEventRef event);
-  void sendModifierFlags(CGEventFlags flags);
+  // fork: a zoom gesture posted by a program (Logi Options+ "zoom" on a mouse
+  // button) while on a client becomes a two-finger pinch on the client's touchpad
+  void onPostedZoomGesture(CGEventRef event);
+  // fork: F14/F15 are the brightness keys on macOS; posted by a program (Logi
+  // Options+ "Brightness up/down") they reach the client as brightness keys
+  void sendBrightnessKey(bool up, bool down) const;
+  // fork: put the session tap ahead of other programs' session taps
+  // (MonitorControl takes F14/F15 at the session level), on the tap thread
+  void moveSessionTapToFront();
+  void sendPinchFrame(bool fingersDown) const;
+  bool m_pinchActive = false;
+  double m_pinchScale = 1.0;
+  // fork: client modifiers to restore after a posted key goes up (onSyntheticKey)
+  KeyModifierMask m_syntheticRestore = 0;
+  bool m_hasSyntheticRestore = false;
   static CGEventRef
   handleCGInputEventSecondary(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon);
 
