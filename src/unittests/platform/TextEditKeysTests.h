@@ -15,6 +15,7 @@ class TextEditKeysTests : public QObject
 private Q_SLOTS:
   void parse_cocoaTable_allEntries();
   void parse_badLines_skippedAndReported();
-  void lookup_eitherCase_nonLetterNull();
-  void isMacControlChord_onlySuperWithOptionalShift();
+  void lookup_eitherCase_shiftOnlySingleKey();
+  void chordFor_singleMacModifier();
+  void keyIdFor_lettersAndFunctionKeys();
 };

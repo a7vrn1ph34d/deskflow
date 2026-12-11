@@ -50,9 +50,26 @@ bool TextEditKeys::parse(const std::string &text, std::vector<std::string> *erro
       fail(lineNo, "missing '='");
       continue;
     }
-    const auto key = trim(line.substr(0, eq));
-    if (key.size() != 1 || !std::isalpha(static_cast<unsigned char>(key[0]))) {
-      fail(lineNo, "key must be one letter: '" + key + "'");
+    const auto source = trim(line.substr(0, eq));
+    const auto plus = source.find('+');
+    const auto modName = plus == std::string::npos ? std::string() : source.substr(0, plus);
+    Chord chord = Chord::None;
+    if (modName == "Control")
+      chord = Chord::Control;
+    else if (modName == "Command")
+      chord = Chord::Command;
+    else if (modName == "Option")
+      chord = Chord::Option;
+    if (chord == Chord::None) {
+      fail(lineNo, "source must start with Control+, Command+ or Option+: '" + source + "'");
+      continue;
+    }
+    const auto keyName = source.substr(plus + 1);
+    const auto keyId = keyName.size() == 1 && std::isalpha(static_cast<unsigned char>(keyName[0]))
+                           ? static_cast<KeyID>(std::tolower(static_cast<unsigned char>(keyName[0])))
+                           : keyIdFor(xkb_keysym_from_name(keyName.c_str(), XKB_KEYSYM_NO_FLAGS));
+    if (keyId == 0) {
+      fail(lineNo, "unknown source key '" + keyName + "'");
       continue;
     }
 
@@ -62,9 +79,19 @@ bool TextEditKeys::parse(const std::string &text, std::vector<std::string> *erro
     bool bad = false;
     while (words >> word) {
       Step step;
-      if (word.rfind("S-", 0) == 0) {
-        step.shift = true;
+      for (;;) {
+        if (word.rfind("S-", 0) == 0)
+          step.shift = true;
+        else if (word.rfind("C-", 0) == 0)
+          step.control = true;
+        else
+          break;
         word.erase(0, 2);
+      }
+      if (!seq.empty() && (step.shift || step.control)) {
+        fail(lineNo, "only the first key may have S- or C-");
+        bad = true;
+        break;
       }
       step.keysym = xkb_keysym_from_name(word.c_str(), XKB_KEYSYM_NO_FLAGS);
       if (step.keysym == XKB_KEY_NoSymbol) {
@@ -76,20 +103,22 @@ bool TextEditKeys::parse(const std::string &text, std::vector<std::string> *erro
     }
     if (bad)
       continue;
-    if (seq.empty()) {
-      fail(lineNo, "no keys after '='");
+    if (seq.empty() || seq.size() > 2) {
+      fail(lineNo, "need one or two keys after '='");
       continue;
     }
-    m_table[static_cast<char>(std::tolower(static_cast<unsigned char>(key[0])))] = seq;
+    m_table[{chord, keyId}] = seq;
   }
   return ok;
 }
 
-const TextEditKeys::Sequence *TextEditKeys::lookup(KeyID id, bool shiftHeld) const
+const TextEditKeys::Sequence *TextEditKeys::lookup(Chord chord, KeyID id, bool shiftHeld) const
 {
-  if (id > 0x7f || !std::isalpha(static_cast<int>(id)))
+  if (chord == Chord::None)
     return nullptr;
-  const auto it = m_table.find(static_cast<char>(std::tolower(static_cast<int>(id))));
+  if (id <= 0x7f && std::isalpha(static_cast<int>(id)))
+    id = static_cast<KeyID>(std::tolower(static_cast<int>(id)));
+  const auto it = m_table.find({chord, id});
   if (it == m_table.end())
     return nullptr;
   if (shiftHeld && it->second.size() != 1)
@@ -97,10 +126,27 @@ const TextEditKeys::Sequence *TextEditKeys::lookup(KeyID id, bool shiftHeld) con
   return &it->second;
 }
 
-bool TextEditKeys::isMacControlChord(KeyModifierMask mask)
+TextEditKeys::Chord TextEditKeys::chordFor(KeyModifierMask mask)
 {
-  constexpr KeyModifierMask others = KeyModifierControl | KeyModifierAlt | KeyModifierMeta | KeyModifierAltGr;
-  return (mask & KeyModifierSuper) != 0 && (mask & others) == 0;
+  const auto mods = mask & (KeyModifierSuper | KeyModifierControl | KeyModifierAlt | KeyModifierMeta | KeyModifierAltGr);
+  if (mods == KeyModifierSuper)
+    return Chord::Control;
+  if (mods == KeyModifierControl)
+    return Chord::Command;
+  if (mods == KeyModifierAlt)
+    return Chord::Option;
+  return Chord::None;
+}
+
+KeyID TextEditKeys::keyIdFor(std::uint32_t keysym)
+{
+  if (keysym >= 'a' && keysym <= 'z')
+    return keysym;
+  if (keysym >= 'A' && keysym <= 'Z')
+    return keysym - 'A' + 'a';
+  if (keysym >= 0xff00 && keysym <= 0xffff)
+    return keysym - 0x1000;
+  return 0;
 }
 
 } // namespace deskflow

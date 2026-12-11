@@ -11,8 +11,11 @@
 #include "platform/EiComputer.h"
 #include "platform/TextEditKeys.h"
 
+#include <cstdint>
+#include <initializer_list>
 #include <set>
 #include <string>
+#include <vector>
 
 #include <xkbcommon/xkbcommon.h>
 
@@ -61,12 +64,15 @@ private:
   const TextEditKeys::Sequence *textEditSequence(KeyID id, KeyModifierMask mask);
   void sendTextEdit(const TextEditKeys::Sequence &seq, KeyModifierMask mask);
   std::uint32_t evdevCodeForKeysym(std::uint32_t keysym) const;
+  std::vector<std::uint32_t> heldKeysProducing(std::initializer_list<std::uint32_t> keysyms) const;
+  void restoreSuppressedModifiers();
   bool focusIsTerminal();
   TextEditKeys m_textEditKeys;
   std::string m_textEditPath;
   long long m_textEditStamp = -1;
   std::set<KeyButton> m_textEditButtons;
   bool m_textEditFocusWarned = false;
+  std::set<std::uint32_t> m_textEditSuppressed; // Mac modifiers released by a translation, still held on the Mac
 
   EiComputer *m_computer = nullptr;
 
