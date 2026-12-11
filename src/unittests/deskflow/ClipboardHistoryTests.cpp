@@ -135,6 +135,40 @@ void ClipboardHistoryTests::hiddenItemsAreNotRecorded()
   QVERIFY(h.entries().empty());
 }
 
+void ClipboardHistoryTests::ignorePatternCoversPeersAndOlderEntries()
+{
+  Pair p;
+  // recorded before anyone set the pattern
+  p.a.recordCopy(text("homelab-selftest-old"), 1000);
+  p.a.recordCopy(text("homelab-selftest-pinned"), 1100);
+  QVERIFY(p.a.setPinned(ClipboardHistory::hexId(*text("homelab-selftest-pinned")), true, 1200));
+  p.a.recordCopy(text("real"), 1300);
+  p.connect();
+  QCOMPARE(titles(p.b).size(), size_t{3});
+
+  // the pattern is set on a only: older matches go, here and (as deletions) on b
+  p.a.setIgnorePattern("^homelab-selftest-");
+  QCOMPARE(p.a.removeIgnored(2000), 1);
+  p.deliver();
+  QCOMPARE(titles(p.a), (std::vector<std::string>{"homelab-selftest-pinned", "real"}));
+  QCOMPARE(titles(p.b), titles(p.a));
+
+  // b, without the pattern, records a match: a keeps it out (and stores no content)
+  p.b.recordCopy(text("homelab-selftest-new"), 3000);
+  p.deliver();
+  QCOMPARE(titles(p.b), (std::vector<std::string>{"homelab-selftest-pinned", "homelab-selftest-new", "real"}));
+  QCOMPARE(titles(p.a), (std::vector<std::string>{"homelab-selftest-pinned", "real"}));
+  QVERIFY(!p.a.content(ClipboardHistory::hexId(*text("homelab-selftest-new"))));
+  // copied again on b later: still kept out
+  p.b.recordCopy(text("homelab-selftest-new"), 4000);
+  p.deliver();
+  QCOMPARE(titles(p.a).size(), size_t{2});
+
+  // an invalid pattern ignores nothing
+  p.a.setIgnorePattern("(");
+  QVERIFY(!p.a.ignored("("));
+}
+
 void ClipboardHistoryTests::limitKeepsPinned()
 {
   QTemporaryDir dir;

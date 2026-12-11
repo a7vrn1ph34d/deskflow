@@ -22,6 +22,7 @@
 
 #include <QByteArray>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QString>
 
 #include <cstdint>
@@ -109,8 +110,13 @@ public:
 
   void setLimit(int limit);
   //! Texts matching this regular expression are not recorded (Maccy's
-  //! ignoreRegexp); empty = none
+  //! ignoreRegexp), whether copied here or arriving from a peer; empty = none
   void setIgnorePattern(const QString &pattern);
+  //! Whether a title matches the ignore pattern
+  bool ignored(const std::string &title) const;
+  //! Deletes the unpinned entries that match the ignore pattern (the pattern
+  //! may be newer than they are); the deletions reach the peers. Returns how many.
+  int removeIgnored(int64_t atMs);
 
   //! Called after anything changed (the GUI is told to reload)
   void setChangedCallback(std::function<void()> callback)
@@ -189,7 +195,7 @@ private:
   QString m_dir;
   QString m_connection;
   int m_limit = kDefaultLimit;
-  QString m_ignorePattern;
+  QRegularExpression m_ignore;
   uint64_t m_revision = 0;
   std::function<void()> m_changed;
   std::function<void(const QByteArray &)> m_onChange;

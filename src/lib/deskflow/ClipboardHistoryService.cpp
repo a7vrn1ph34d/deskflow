@@ -168,14 +168,19 @@ ClipboardHistoryService::ClipboardHistoryService(IEventQueue *events, ClipboardH
     for (auto *peer : m_peers)
       peer->sendChange(change);
   });
+  // entries recorded before the pattern was set (they reach the peers as
+  // deletions when they connect)
+  if (const int removed = m_history.removeIgnored(nowMs()); removed > 0)
+    LOG_INFO("clipboard history: removed %d entries matching the ignore pattern", removed);
 
   m_hub.setRecorder([this](const ClipboardItemPtr &item, ClipboardHub::PeerId from) {
     if (from == nullptr) {
       m_history.recordCopy(item, item->copiedAtMs() != 0 ? item->copiedAtMs() : nowMs());
     } else {
       // the peer records it in its own history and sends the change; keep
-      // the content so the entry can be chosen here
-      m_history.storeContent(item);
+      // the content so the entry can be chosen here (unless we ignore it)
+      if (!m_history.ignored(ClipboardHistory::titleFor(*item)))
+        m_history.storeContent(item);
     }
     onItemArrived(item);
   });

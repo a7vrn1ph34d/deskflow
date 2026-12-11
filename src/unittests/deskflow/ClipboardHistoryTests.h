@@ -16,6 +16,7 @@ private Q_SLOTS:
   void initTestCase();
   void copiesAreRecordedAndMerged();
   void hiddenItemsAreNotRecorded();
+  void ignorePatternCoversPeersAndOlderEntries();
   void limitKeepsPinned();
   void reopenKeepsEverything();
   void peersCatchUpOnConnect();

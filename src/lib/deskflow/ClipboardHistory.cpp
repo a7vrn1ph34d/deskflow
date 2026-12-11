@@ -187,7 +187,30 @@ void ClipboardHistory::setLimit(int limit)
 
 void ClipboardHistory::setIgnorePattern(const QString &pattern)
 {
-  m_ignorePattern = pattern;
+  m_ignore = QRegularExpression(pattern);
+  if (!pattern.isEmpty() && !m_ignore.isValid()) {
+    LOG_WARN("clipboard history: ignore pattern is not valid: %s", qPrintable(m_ignore.errorString()));
+    m_ignore = QRegularExpression();
+  }
+}
+
+bool ClipboardHistory::ignored(const std::string &title) const
+{
+  if (m_ignore.pattern().isEmpty() || title.empty())
+    return false;
+  return m_ignore.match(QString::fromStdString(title)).hasMatch();
+}
+
+int ClipboardHistory::removeIgnored(int64_t atMs)
+{
+  if (m_ignore.pattern().isEmpty())
+    return 0;
+  int removed = 0;
+  for (const auto &e : entries()) {
+    if (!e.pinned && ignored(e.title) && remove(e.id, atMs))
+      ++removed;
+  }
+  return removed;
 }
 
 std::string ClipboardHistory::hexId(const ClipboardItem &item)
@@ -421,12 +444,9 @@ void ClipboardHistory::recordCopy(const ClipboardItemPtr &item, int64_t atMs)
   if (item->flags() & (ClipboardItem::kTransient | ClipboardItem::kConcealed))
     return;
   const auto title = titleFor(*item);
-  if (!m_ignorePattern.isEmpty() && !title.empty()) {
-    const QRegularExpression re(m_ignorePattern);
-    if (re.isValid() && re.match(QString::fromStdString(title)).hasMatch()) {
-      LOG_DEBUG("clipboard history: ignored by pattern");
-      return;
-    }
+  if (ignored(title)) {
+    LOG_DEBUG("clipboard history: ignored by pattern");
+    return;
   }
   if (item->reps().size() == 1 && deskflow::mime::isText(item->reps()[0].mime) &&
       QString::fromStdString(title).trimmed().isEmpty()) {
@@ -621,7 +641,10 @@ bool ClipboardHistory::applyChange(const QByteArray &change)
   r.pinAt = o["pa"].toInteger();
   r.deletedAt = o["da"].toInteger();
   r.thumb = str(QByteArray::fromBase64(o["th"].toString().toLatin1()));
-  if (o.contains("c")) {
+  // the peer may not ignore what we ignore: keep it here as deleted (a pin
+  // made on purpose wins over the pattern)
+  const bool skip = !r.pinned && ignored(r.title);
+  if (o.contains("c") && !skip) {
     auto item = ClipboardItem::parse(str(QByteArray::fromBase64(o["c"].toString().toLatin1())), 0);
     if (item && hexId(*item) == r.id)
       storeContent(item);
@@ -651,6 +674,8 @@ bool ClipboardHistory::applyChange(const QByteArray &change)
     }
     e.deletedAt = std::max(e.deletedAt, r.deletedAt);
   }
+  if (skip && e.live() && !e.pinned)
+    e.deletedAt = e.lastCopied;
   if (e.live()) {
     if (e.thumb.empty())
       e.thumb = r.thumb;
