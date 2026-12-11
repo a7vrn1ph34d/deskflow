@@ -9,6 +9,7 @@
 
 #include "gui/clipboard/HistoryModel.h"
 #include "gui/clipboard/HistorySearch.h"
+#include "gui/clipboard/HotkeyText.h"
 
 #include <QTest>
 
@@ -27,6 +28,7 @@ private Q_SLOTS:
   void regexp();
   void mixed();
   void placeholderTitles();
+  void hotkeyTexts();
 
 private:
   const QStringList m_titles = {
@@ -121,6 +123,18 @@ void HistorySearchTests::placeholderTitles()
   other.mimes = {QStringLiteral("application/x-thing")};
   QVERIFY(placeholderTitle(other).startsWith(QStringLiteral("application/x-thing · ")));
   QCOMPARE(placeholderTitle(HistoryEntry{}), QStringLiteral("(empty)"));
+}
+
+void HistorySearchTests::hotkeyTexts()
+{
+  using deskflow::gui::clipboard::hotkeyText;
+  // the core's syntax on a Mac: Alt is ⌘, Super is ⌥; Apple's order ⌃⌥⇧⌘
+  QCOMPARE(hotkeyText(QStringLiteral("Shift+Alt+v"), true), QStringLiteral("⇧⌘V"));
+  QCOMPARE(hotkeyText(QStringLiteral("Shift+Cmd+v"), true), QStringLiteral("⇧⌘V"));
+  QCOMPARE(hotkeyText(QStringLiteral("Alt+Control+Super+Shift+c"), true), QStringLiteral("⌃⌥⇧⌘C"));
+  QCOMPARE(hotkeyText(QStringLiteral("Shift+Super+v"), false), QStringLiteral("Shift+Super+V"));
+  QCOMPARE(hotkeyText(QStringLiteral("ctrl+alt+F12"), false), QStringLiteral("Ctrl+Alt+F12"));
+  QCOMPARE(hotkeyText(QString(), true), QString());
 }
 
 QTEST_MAIN(HistorySearchTests)

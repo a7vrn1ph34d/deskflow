@@ -188,6 +188,29 @@ NSPoint originAtCursor(NSSize size)
   return origin;
 }
 
+// PopupPosition.swift, .statusItem: the top-left corner under the menu-bar icon's
+// bottom-left corner, constrained to that screen (anchor in Qt's global coordinates)
+NSPoint originUnder(const QRect &anchor, NSSize size)
+{
+  const CGFloat primaryTop = NSMaxY(NSScreen.screens.firstObject.frame);
+  const NSPoint corner = NSMakePoint(anchor.x(), primaryTop - (anchor.y() + anchor.height()));
+  NSPoint origin = NSMakePoint(corner.x, corner.y - size.height);
+  const NSPoint centre = NSMakePoint(anchor.center().x(), primaryTop - anchor.center().y());
+  NSScreen *screen = NSScreen.mainScreen;
+  for (NSScreen *s in NSScreen.screens) {
+    if (NSMouseInRect(centre, s.frame, NO)) {
+      screen = s;
+      break;
+    }
+  }
+  if (screen != nil) {
+    const NSRect frame = screen.visibleFrame;
+    origin.x = std::min(std::max(origin.x, NSMinX(frame)), NSMaxX(frame) - size.width);
+    origin.y = std::min(std::max(origin.y, NSMinY(frame)), NSMaxY(frame) - size.height);
+  }
+  return origin;
+}
+
 // the panel's size is the popup widget's
 void sizePanelToWidget(QWidget *popup, bool keepTop)
 {
@@ -262,11 +285,12 @@ void prepare(QWidget *popup, std::function<void()> closed)
   qtView(popup).autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 }
 
-void show(QWidget *popup)
+void show(QWidget *popup, const QRect &anchor)
 {
   // FloatingPanel.open
   [s_panel setContentSize:NSMakeSize(popup->width(), popup->height())];
-  [s_panel setFrameOrigin:originAtCursor(s_panel.frame.size)];
+  const NSSize size = s_panel.frame.size;
+  [s_panel setFrameOrigin:anchor.isValid() ? originUnder(anchor, size) : originAtCursor(size)];
   popup->move(0, 0);
   popup->show();
   [s_panel orderFrontRegardless];

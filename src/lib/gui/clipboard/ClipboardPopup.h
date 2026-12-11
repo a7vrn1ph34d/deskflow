@@ -50,7 +50,8 @@ public:
 
   //! The history hotkey: opens the popup, or closes it when open
   void toggle();
-  void open();
+  //! \p anchor: macOS, open under it (the menu-bar icon) instead of at the pointer
+  void open(const QRect &anchor = QRect());
   void dismiss();
 
   //! The core put the entry into the clipboard (clipReady)

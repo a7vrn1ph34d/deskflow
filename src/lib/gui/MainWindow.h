@@ -158,7 +158,7 @@ private:
   void setupClipboardHistory();
   void handleClipboardMessage(const QString &command, const QString &args);
   void handleGuiInstance();
-  void rebuildClipboardMenu();
+  void updateClipboardHistoryAction();
   void toggleCanRunCore(bool enableButtons);
   void remoteHostChanged(const QString &newRemoteHost);
   void updateIpLabel(const QStringList &addresses);
@@ -203,7 +203,7 @@ private:
   QLocalServer *m_guiDupeChecker = nullptr;
   deskflow::gui::clipboard::HistoryModel *m_clipHistory = nullptr;
   deskflow::gui::clipboard::ClipboardPopup *m_clipPopup = nullptr;
-  QMenu *m_clipMenu = nullptr;
+  QAction *m_actionClipboardHistory = nullptr;
   deskflow::gui::ipc::DaemonIpcClient *m_daemonIpcClient = nullptr;
 
   LogDock *m_logDock;

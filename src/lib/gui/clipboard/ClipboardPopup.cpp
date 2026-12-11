@@ -487,7 +487,7 @@ void ClipboardPopup::toggle()
     open();
 }
 
-void ClipboardPopup::open()
+void ClipboardPopup::open(const QRect &anchor)
 {
   finishPaste(true);
   paste::rememberFrontmost();
@@ -501,7 +501,7 @@ void ClipboardPopup::open()
   m_previewOn = false;
   m_preview->hide();
   rebuild();
-  popup::show(this);
+  popup::show(this, anchor);
   m_search->setFocus();
 }
 
@@ -880,10 +880,16 @@ bool ClipboardPopup::handleKey(QKeyEvent *event)
     // diagnostics: say once per opening that the keyboard reaches the popup; letters only as "a letter"
     m_keySeen = true;
     const bool letter = !event->text().isEmpty() && event->text().at(0).isPrint() && !command && !control;
-    Q_EMIT note(
-        QStringLiteral("keys reach the popup (first: %1)")
-            .arg(letter ? QStringLiteral("a letter") : QKeySequence(event->keyCombination()).toString())
-    );
+    const bool modifierKey = key == Qt::Key_Shift || key == Qt::Key_Control || key == Qt::Key_Meta ||
+                             key == Qt::Key_Alt || key == Qt::Key_AltGr;
+    QString name;
+    if (letter)
+      name = QStringLiteral("a letter");
+    else if (modifierKey)
+      name = QKeySequence(key).toString(QKeySequence::NativeText) + QStringLiteral(" (modifier)");
+    else
+      name = QKeySequence(event->keyCombination()).toString(QKeySequence::NativeText);
+    Q_EMIT note(QStringLiteral("keys reach the popup (first: %1)").arg(name));
   }
 
   // keys of an input method still composing belong to it

@@ -52,6 +52,7 @@ add_library(${target} STATIC
   clipboard/HistoryModel.h
   clipboard/HistorySearch.cpp
   clipboard/HistorySearch.h
+  clipboard/HotkeyText.h
   config/ComputerConfig.h
   config/Computer.cpp
   config/Computer.h

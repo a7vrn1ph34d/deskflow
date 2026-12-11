@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <QRect>
 #include <Qt>
 
 #include <functional>
@@ -29,8 +30,9 @@ Qt::WindowFlags flags();
 //! Once, at the end of the popup widget's constructor; \p closed is called
 //! when the window closes by itself (it lost the keyboard)
 void prepare(QWidget *popup, std::function<void()> closed);
-//! Show it at the pointer with the keyboard focus
-void show(QWidget *popup);
+//! Show it with the keyboard focus: at the pointer, or (macOS) with its top-left
+//! corner under \p anchor, the menu-bar icon (Maccy's PopupPosition.statusItem)
+void show(QWidget *popup, const QRect &anchor = QRect());
 //! Hide it (the keyboard goes back to the app the user was in)
 void hide(QWidget *popup);
 //! After the popup widget was resized: the window follows, its top edge

@@ -46,8 +46,9 @@ void prepare(QWidget *, std::function<void()>)
 {
 }
 
-void show(QWidget *popup)
+void show(QWidget *popup, const QRect &anchor)
 {
+  Q_UNUSED(anchor) // the tray icon's place is not known everywhere: at the pointer
   keepOnScreen(popup, QCursor::pos());
   popup->show();
   popup->raise();

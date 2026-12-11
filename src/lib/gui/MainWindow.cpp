@@ -10,6 +10,7 @@
 #include "MainWindow.h"
 #include "gui/clipboard/ClipboardPopup.h"
 #include "gui/clipboard/HistoryModel.h"
+#include "gui/clipboard/HotkeyText.h"
 #include "ui_MainWindow.h"
 
 #include "Diagnostic.h"
@@ -796,7 +797,9 @@ void MainWindow::createMenuBar()
 void MainWindow::setupTrayIcon()
 {
   auto trayMenu = new QMenu(this);
-  trayMenu->addMenu(m_clipMenu);
+  // fork: the history has one look, the popup's (as Maccy's menu-bar icon opens its popup)
+  trayMenu->addAction(m_actionClipboardHistory);
+  connect(trayMenu, &QMenu::aboutToShow, this, &MainWindow::updateClipboardHistoryAction);
   trayMenu->addSeparator();
   trayMenu->addActions(
       {m_actionStartCore, m_actionRestartCore, m_actionStopCore, m_actionMinimize, m_actionRestore, m_actionTrayQuit}
@@ -1484,38 +1487,34 @@ void MainWindow::setupClipboardHistory()
   connect(m_clipPopup, &ClipboardPopup::openSettings, this, &MainWindow::openSettings);
   connect(&m_coreProcess, &CoreProcess::clipboardMessage, this, &MainWindow::handleClipboardMessage);
 
-  m_clipMenu = new QMenu(tr("Clipboard history"), this);
-  connect(m_clipMenu, &QMenu::aboutToShow, this, &MainWindow::rebuildClipboardMenu);
-  rebuildClipboardMenu(); // a menu with no actions is not shown as a submenu
+  m_actionClipboardHistory = new QAction(this);
+  m_actionClipboardHistory->setMenuRole(QAction::NoRole);
+  connect(m_actionClipboardHistory, &QAction::triggered, this, [this] {
+    // after the menu has closed; macOS: under the menu-bar icon, as Maccy does
+    QTimer::singleShot(0, this, [this] {
+#ifdef Q_OS_MACOS
+      const QRect anchor = m_trayIcon != nullptr ? m_trayIcon->geometry() : QRect();
+#else
+      const QRect anchor;
+#endif
+      m_clipHistory->reloadIfStale();
+      m_clipPopup->open(anchor);
+    });
+  });
+  updateClipboardHistoryAction();
 }
 
-void MainWindow::rebuildClipboardMenu()
+void MainWindow::updateClipboardHistoryAction()
 {
-  constexpr int kRecent = 10;
-  constexpr int kTitleChars = 50;
-  m_clipMenu->clear();
-  m_clipMenu->addAction(tr("Show clipboard history…"), this, [this] { showClipboardHistory(); });
-  m_clipMenu->addSeparator();
-  m_clipHistory->reloadIfStale();
-  int shown = 0;
-  for (const auto &entry : m_clipHistory->entries()) {
-    if (entry.pinned)
-      continue;
-    if (++shown > kRecent)
-      break;
-    QString text = entry.isImage() ? tr("[image]") : entry.title.simplified();
-    if (text.size() > kTitleChars)
-      text = text.left(kTitleChars - 1) + QChar(0x2026);
-    auto *action = m_clipMenu->addAction(text.replace('&', QStringLiteral("&&")));
-    if (entry.isImage())
-      action->setIcon(QIcon(QPixmap::fromImage(entry.thumb)));
-    const auto id = entry.id;
-    connect(action, &QAction::triggered, this, [this, id] {
-      m_coreProcess.sendClipboardCommand(QStringLiteral("clipCopy"), QStringLiteral("%1:0").arg(id));
-    });
-  }
-  if (shown == 0)
-    m_clipMenu->addAction(tr("(empty)"))->setEnabled(false);
+#ifdef Q_OS_MACOS
+  constexpr bool mac = true;
+#else
+  constexpr bool mac = false;
+#endif
+  // the hotkey after a tab: shown on the right, as menus show shortcuts
+  const auto hotkey = clipboard::hotkeyText(Settings::value(Settings::Clipboard::HistoryHotkey).toString(), mac);
+  const auto title = tr("Clipboard history");
+  m_actionClipboardHistory->setText(hotkey.isEmpty() ? title : title + QLatin1Char('\t') + hotkey);
 }
 
 void MainWindow::showClipboardHistory(const QString &activationToken)
