@@ -101,7 +101,7 @@ constexpr int64_t kGesturePhaseCancelled = 8;
 } // namespace
 void avoidSupression();
 void logCursorVisibility();
-void logCursorShownOffComputer();
+bool logCursorShownOffComputer();
 void avoidHesitatingCursor();
 
 //
@@ -687,10 +687,16 @@ void OSXComputer::showCursor()
 
   CFRelease(propertyString);
 
-  CGError error = CGDisplayShowCursor(m_displayID);
-  if (error != kCGErrorSuccess) {
-    LOG_ERR("failed to show cursor, error=%d", error);
+  // fork: undo every hide, including re-hides done while on a client (see
+  // rehideCursor); the hide count is per connection, so one show would leave
+  // the cursor hidden after a re-hide. Extra shows at count 0 do nothing.
+  for (int i = 0; i <= m_rehides; ++i) {
+    CGError error = CGDisplayShowCursor(m_displayID);
+    if (error != kCGErrorSuccess) {
+      LOG_ERR("failed to show cursor, error=%d", error);
+    }
   }
+  m_rehides = 0;
 
   // appears to fix "mouse randomly not showing" bug
   CGAssociateMouseAndMouseCursorPosition(true);
@@ -721,6 +727,42 @@ void OSXComputer::hideCursor()
   logCursorVisibility();
 
   m_cursorHidden = true;
+}
+
+// fork (2026-12-11): while the cursor is on a client this computer's cursor
+// sometimes shows again and follows the mouse (seen 11:25:24, Claude in front,
+// right after a quick leave-enter-leave): both screens show a moving pointer,
+// clicks go to the client. Hide and freeze it again; at most once per 100 ms so a
+// fighting app cannot make every mouse move call into the window server.
+bool OSXComputer::cursorEscaped(CGEventRef) const
+{
+  // the live position: a frozen cursor stays where leave() left it
+  CGEventRef posEvent = CGEventCreate(nullptr);
+  const CGPoint pos = CGEventGetLocation(posEvent);
+  CFRelease(posEvent);
+  return std::abs(pos.x - m_frozenPos.x) > 2 || std::abs(pos.y - m_frozenPos.y) > 2;
+}
+
+void OSXComputer::rehideCursor(bool shown, bool escaped)
+{
+  const auto now = std::chrono::steady_clock::now();
+  if (now - m_lastRehide < std::chrono::milliseconds(100)) {
+    return;
+  }
+  m_lastRehide = now;
+  if (shown) {
+    CGDisplayHideCursor(m_displayID);
+    ++m_rehides;
+  }
+  if (escaped) {
+    CGAssociateMouseAndMouseCursorPosition(false);
+    CGWarpMouseCursorPosition(m_frozenPos);
+  }
+  NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+  LOG_INFO(
+      "diag: this computer's cursor %s%s%s again while on a client (front app %s)", shown ? "hidden" : "",
+      shown && escaped ? " and " : "", escaped ? "frozen" : "", front ? front.localizedName.UTF8String : "?"
+  );
 }
 
 void OSXComputer::enable()
@@ -907,6 +949,11 @@ void OSXComputer::leave()
     // a client (onMouseMove reads raw deltas instead). must follow hideCursor(),
     // which re-associates. re-coupled in enter()/disable().
     CGAssociateMouseAndMouseCursorPosition(false);
+    {
+      CGEventRef now = CGEventCreate(nullptr);
+      m_frozenPos = CGEventGetLocation(now);
+      CFRelease(now);
+    }
 
     // fork: while on a client, macOS must not act on its own system shortcuts
     // (Control+arrows switch Spaces, Mission Control, Spotlight, ...): the
@@ -2389,7 +2436,11 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
     // the move below instead of returning (leaking) it to local apps.
     computer->onMouseMove(event);
     if (!computer->m_isOnComputer && computer->m_isPrimary) {
-      logCursorShownOffComputer();
+      const bool shown = logCursorShownOffComputer();
+      const bool escaped = computer->cursorEscaped(event);
+      if (shown || escaped) {
+        computer->rehideCursor(shown, escaped);
+      }
     }
     break;
   case kCGEventScrollWheel:
@@ -2742,12 +2793,12 @@ void avoidSupression()
 // can make it show again. Checked on every local mouse move while off this
 // computer (the event that would reveal it), logged only when it changes, with
 // the app in front.
-void logCursorShownOffComputer()
+bool logCursorShownOffComputer()
 {
   static bool s_wasVisible = false;
   const bool visible = CGCursorIsVisible();
   if (visible == s_wasVisible) {
-    return;
+    return visible;
   }
   s_wasVisible = visible;
   NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
@@ -2755,6 +2806,7 @@ void logCursorShownOffComputer()
       "diag: this computer's cursor %s while on a client (front app %s, pid %d)", visible ? "SHOWN" : "hidden again",
       front ? front.localizedName.UTF8String : "?", front ? front.processIdentifier : 0
   );
+  return visible;
 }
 
 void logCursorVisibility()
