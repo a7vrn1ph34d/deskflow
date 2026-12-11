@@ -7,6 +7,7 @@
 #include "platform/UhidKeyboard.h"
 
 #include "base/Log.h"
+#include "platform/UinputTouchpad.h" // virtualDeviceName
 
 #include <linux/input.h>
 #include <linux/uhid.h>
@@ -101,7 +102,7 @@ UhidKeyboard::UhidKeyboard()
   uhid_event ev{};
   ev.type = UHID_CREATE2;
   auto &c = ev.u.create2;
-  std::strncpy(reinterpret_cast<char *>(c.name), "Deskflow Mac Keyboard", sizeof(c.name) - 1);
+  std::strncpy(reinterpret_cast<char *>(c.name), virtualDeviceName("Deskflow Mac Keyboard").c_str(), sizeof(c.name) - 1);
   std::strncpy(reinterpret_cast<char *>(c.phys), "deskflow", sizeof(c.phys) - 1);
   c.rd_size = sizeof(kReportDescriptor);
   c.bus = BUS_VIRTUAL;

@@ -40,7 +40,7 @@ UinputKeys::UinputKeys() : m_fd(takeUinputFd())
   uinput_setup setup{};
   setup.id.bustype = BUS_VIRTUAL;
   setup.id.version = 1;
-  strncpy(setup.name, "Deskflow Keys", UINPUT_MAX_NAME_SIZE - 1);
+  strncpy(setup.name, virtualDeviceName("Deskflow Keys").c_str(), UINPUT_MAX_NAME_SIZE - 1);
   ok = ok && ioctl(m_fd, UI_DEV_SETUP, &setup) == 0 && ioctl(m_fd, UI_DEV_CREATE) == 0;
   if (!ok) {
     LOG_WARN("special keys device unavailable: %s", strerror(errno));

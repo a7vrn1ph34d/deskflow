@@ -34,6 +34,17 @@ static const int s_padScale = 3;
 static int s_preopenedFds[4] = {-1, -1, -1, -1};
 static int s_preopenErrno = 0;
 
+bool isTestClient()
+{
+  const char *value = getenv("DESKFLOW_TEST_DEVICES");
+  return value && strcmp(value, "1") == 0;
+}
+
+std::string virtualDeviceName(const char *base)
+{
+  return isTestClient() ? std::string(base) + " (deskflow-test)" : std::string(base);
+}
+
 int takeUinputFd()
 {
   for (int &fd : s_preopenedFds) {
@@ -159,7 +170,7 @@ bool UinputTouchpad::create(uint16_t widthMm100, uint16_t heightMm100)
   setup.id.vendor = 0;
   setup.id.product = 0;
   setup.id.version = 1;
-  strncpy(setup.name, "Deskflow Virtual Touchpad", UINPUT_MAX_NAME_SIZE - 1);
+  strncpy(setup.name, virtualDeviceName("Deskflow Virtual Touchpad").c_str(), UINPUT_MAX_NAME_SIZE - 1);
   ok = ok && check(ioctl(m_fd, UI_DEV_SETUP, &setup), "UI_DEV_SETUP") && check(ioctl(m_fd, UI_DEV_CREATE), "UI_DEV_CREATE");
   if (!ok) {
     return false;

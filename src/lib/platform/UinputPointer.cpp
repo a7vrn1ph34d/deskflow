@@ -72,7 +72,7 @@ bool UinputPointer::ensureCreated(int32_t width, int32_t height)
   uinput_setup setup{};
   setup.id.bustype = BUS_VIRTUAL;
   setup.id.version = 1;
-  strncpy(setup.name, "Deskflow Pointer", UINPUT_MAX_NAME_SIZE - 1);
+  strncpy(setup.name, virtualDeviceName("Deskflow Pointer").c_str(), UINPUT_MAX_NAME_SIZE - 1);
   ok = ok && ioctl(m_fd, UI_DEV_SETUP, &setup) == 0 && ioctl(m_fd, UI_DEV_CREATE) == 0;
   if (!ok) {
     LOG_WARN("lock screen pointer could not be created: %s", strerror(errno));

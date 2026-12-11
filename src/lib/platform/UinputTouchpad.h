@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <string>
+
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -27,6 +29,14 @@ The device is created on the first frame, sized like the server's trackpad.
 //! at startup, so the fds are opened before that (openBeforeDroppingPrivileges);
 //! each call hands out one of them, then falls back to a plain open().
 int takeUinputFd();
+
+//! fork: the name for a virtual input device. With DESKFLOW_TEST_DEVICES=1 in
+//! the environment it ends in " (deskflow-test)": the HomeLab package tells
+//! libinput to ignore such devices, so a test client's keys and pointer reach
+//! the kernel (where a test reads them) but not the desktop.
+std::string virtualDeviceName(const char *base);
+//! fork: true when DESKFLOW_TEST_DEVICES=1 (test client: no clipboard either)
+bool isTestClient();
 
 class UinputTouchpad
 {

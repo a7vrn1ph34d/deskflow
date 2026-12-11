@@ -10,6 +10,7 @@
 #include "base/TMethodJob.h"
 #include "mt/Thread.h"
 #include "platform/EiComputer.h"
+#include "platform/UinputTouchpad.h" // isTestClient
 #include "platform/XwaylandClipboard.h"
 
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
@@ -102,6 +103,10 @@ GnomeDesktop::GnomeDesktop(EiComputer *computer, IEventQueue *events) : m_comput
   m_loop = g_main_loop_new(m_context, true);
   m_thread = new Thread(new TMethodJob<GnomeDesktop>(this, &GnomeDesktop::glibThread));
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
+  if (isTestClient()) {
+    LOG_INFO("clipboard: off (test client)");
+    return;
+  }
   m_clipboard = std::make_unique<XwaylandClipboard>(
       [this](const std::vector<std::string> &mimeTypes, bool isOwner) {
         invoke([this, mimeTypes, isOwner] { ownerChanged(mimeTypes, isOwner); });
