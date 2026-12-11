@@ -15,12 +15,13 @@ void FileLogOutputterTests::init()
   QVERIFY(m_dir.isValid());
   m_fileName = m_dir.filePath(QStringLiteral("deskflow.log"));
   QFile::remove(m_fileName);
-  QFile::remove(rotatedFileName());
+  for (int n = 1; n <= s_keep + 1; ++n)
+    QFile::remove(rotatedFileName(n));
 }
 
-QString FileLogOutputterTests::rotatedFileName() const
+QString FileLogOutputterTests::rotatedFileName(int n) const
 {
-  return QStringLiteral("%1.1").arg(m_fileName);
+  return QStringLiteral("%1.%2").arg(m_fileName).arg(n);
 }
 
 QString FileLogOutputterTests::readAll(const QString &fileName)
@@ -44,7 +45,7 @@ void FileLogOutputterTests::growLogPastSizeLimit(FileLogOutputter &outputter, co
 
 void FileLogOutputterTests::write_multipleMessages_appendsEachLine()
 {
-  FileLogOutputter outputter(m_fileName);
+  FileLogOutputter outputter(m_fileName, s_sizeLimit, s_keep);
 
   QVERIFY(outputter.write(LogLevel::Level::Info, QStringLiteral("first")));
   QVERIFY(outputter.write(LogLevel::Level::Info, QStringLiteral("second")));
@@ -54,7 +55,7 @@ void FileLogOutputterTests::write_multipleMessages_appendsEachLine()
 
 void FileLogOutputterTests::write_sizeLimitExceeded_preservesPreviousLog()
 {
-  FileLogOutputter outputter(m_fileName);
+  FileLogOutputter outputter(m_fileName, s_sizeLimit, s_keep);
 
   growLogPastSizeLimit(outputter, QStringLiteral("oldest entry"));
 
@@ -65,15 +66,29 @@ void FileLogOutputterTests::write_sizeLimitExceeded_preservesPreviousLog()
   QCOMPARE(readAll(m_fileName), QStringLiteral("after rotating\n"));
 }
 
-void FileLogOutputterTests::write_rotatedLogExists_replacesIt()
+void FileLogOutputterTests::write_rotatedLogExists_shiftsIt()
 {
-  FileLogOutputter outputter(m_fileName);
+  FileLogOutputter outputter(m_fileName, s_sizeLimit, s_keep);
 
   growLogPastSizeLimit(outputter, QStringLiteral("first batch"));
-  QVERIFY(readAll(rotatedFileName()).startsWith(QStringLiteral("first batch\n")));
+  QVERIFY(readAll(rotatedFileName(1)).startsWith(QStringLiteral("first batch\n")));
 
   growLogPastSizeLimit(outputter, QStringLiteral("second batch"));
-  QVERIFY(readAll(rotatedFileName()).startsWith(QStringLiteral("second batch\n")));
+  QVERIFY(readAll(rotatedFileName(1)).startsWith(QStringLiteral("second batch\n")));
+  QVERIFY(readAll(rotatedFileName(2)).startsWith(QStringLiteral("first batch\n")));
+}
+
+void FileLogOutputterTests::write_moreRotationsThanKept_dropsOldest()
+{
+  FileLogOutputter outputter(m_fileName, s_sizeLimit, s_keep);
+
+  growLogPastSizeLimit(outputter, QStringLiteral("first batch"));
+  growLogPastSizeLimit(outputter, QStringLiteral("second batch"));
+  growLogPastSizeLimit(outputter, QStringLiteral("third batch"));
+
+  QVERIFY(readAll(rotatedFileName(1)).startsWith(QStringLiteral("third batch\n")));
+  QVERIFY(readAll(rotatedFileName(2)).startsWith(QStringLiteral("second batch\n")));
+  QVERIFY(!QFileInfo::exists(rotatedFileName(3)));
 }
 
 QTEST_MAIN(FileLogOutputterTests)

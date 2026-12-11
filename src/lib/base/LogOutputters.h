@@ -56,7 +56,11 @@ message is ignored.
 class FileLogOutputter : public ILogOutputter
 {
 public:
-  explicit FileLogOutputter(const QString &logFile);
+  // fork: rotate at sizeLimit bytes, keeping `keep` old files (.1 newest)
+  static constexpr qint64 s_defaultSizeLimit = 16 * 1024 * 1024;
+  static constexpr int s_defaultKeep = 8;
+
+  explicit FileLogOutputter(const QString &logFile, qint64 sizeLimit = s_defaultSizeLimit, int keep = s_defaultKeep);
   ~FileLogOutputter() override = default;
 
   // ILogOutputter overrides
@@ -68,6 +72,8 @@ public:
 
 private:
   QString m_fileName;
+  qint64 m_sizeLimit;
+  int m_keep;
 };
 
 //! Write log to system log
