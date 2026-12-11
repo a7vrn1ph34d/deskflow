@@ -377,6 +377,9 @@ QVariant Settings::defaultValue(const QString &key)
   if (key == Client::RemoteDesktop)
     return QStringLiteral("auto");
 
+  if (key == Client::ShareClipboard)
+    return true;
+
   // fork: off by default (see OSXKeyRemap)
   if (key == Server::CapsLockAsF18)
     return false;

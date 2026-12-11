@@ -53,6 +53,9 @@ public:
     inline static const auto UhidKeyboard = QStringLiteral("client/uhidKeyboard");
     // fork: "mutter" (GNOME's own remote desktop session, no dialog) or "portal" (xdg-desktop-portal)
     inline static const auto RemoteDesktop = QStringLiteral("client/remoteDesktop");
+    // fork: false = this client neither reads nor sets the local clipboard (the
+    // login screen client: no Xwayland needed, nothing typed there leaves it)
+    inline static const auto ShareClipboard = QStringLiteral("client/shareClipboard");
     inline static const auto LanguageSync = QStringLiteral("client/languageSync");
     inline static const auto RemoteHost = QStringLiteral("client/remoteHost");
     inline static const auto XdpClipboardRetried = QStringLiteral("client/xdpClipboardRetried");
@@ -301,6 +304,7 @@ private:
     , Client::KernelPointer
     , Client::UhidKeyboard
     , Client::RemoteDesktop
+    , Client::ShareClipboard
     , Core::CoreMode
     , Core::Interface
     , Core::LastVersion

@@ -55,6 +55,8 @@ public:
 
   //! True on GNOME (DisplayConfig on the session bus) with Xwayland reachable
   static bool isUsable();
+  //! false for the test client and when client/shareClipboard is false
+  static bool sharesClipboard();
 
   //! Data of EventTypes::DesktopShapeChanged: the desktop's logical extents
   struct Shape
