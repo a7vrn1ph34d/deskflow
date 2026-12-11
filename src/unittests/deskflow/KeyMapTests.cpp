@@ -201,4 +201,24 @@ void KeyMapTests::parseKey_plusSymbol_parsesAsAsciiKey()
   QCOMPARE(key, static_cast<KeyID>('+'));
 }
 
+void KeyMapTests::macModifierNames()
+{
+  QCOMPARE(KeyMap::macModifierNames("Shift+Cmd+v"), std::string("Shift+Alt+v"));
+  QCOMPARE(KeyMap::macModifierNames("command + shift + V"), std::string("Alt + shift + V"));
+  QCOMPARE(KeyMap::macModifierNames("Option+Opt"), std::string("Super+Super"));
+  QCOMPARE(KeyMap::macModifierNames("\u2318+\u2325+c"), std::string("Alt+Super+c"));
+  // Deskflow's own names, other words and the '+' key are left alone
+  QCOMPARE(KeyMap::macModifierNames("Shift+Super+v"), std::string("Shift+Super+v"));
+  QCOMPARE(KeyMap::macModifierNames("Control+Shift++"), std::string("Control+Shift++"));
+  QCOMPARE(KeyMap::macModifierNames("Commander"), std::string("Commander"));
+
+  std::string s = KeyMap::macModifierNames("Shift+Cmd+v");
+  KeyModifierMask mask = 0;
+  KeyID key = kKeyNone;
+  QVERIFY(KeyMap::parseModifiers(s, mask));
+  QVERIFY(KeyMap::parseKey(s, key));
+  QCOMPARE(mask, KeyModifierMask(KeyModifierShift | KeyModifierAlt));
+  QCOMPARE(key, KeyID('v'));
+}
+
 QTEST_MAIN(KeyMapTests)

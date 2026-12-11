@@ -81,7 +81,6 @@ private:
   void rebuild();
   void refilter();
   void resizeToContent();
-  void placeAtCursor();
   bool handleKey(QKeyEvent *event);
   void handleRelease(QKeyEvent *event);
   void select(int row);

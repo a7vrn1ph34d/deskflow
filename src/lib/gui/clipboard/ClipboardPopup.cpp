@@ -8,12 +8,12 @@
 
 #include "HistoryModel.h"
 #include "PasteTarget.h"
+#include "PopupWindow.h"
 
 #include "common/Settings.h"
 
 #include <QApplication>
 #include <QClipboard>
-#include <QCursor>
 #include <QDateTime>
 #include <QGuiApplication>
 #include <QInputMethodEvent>
@@ -24,7 +24,6 @@
 #include <QLocale>
 #include <QMessageBox>
 #include <QPainter>
-#include <QScreen>
 #include <QStyledItemDelegate>
 #include <QTextLayout>
 #include <QTimer>
@@ -207,7 +206,7 @@ private:
 } // namespace
 
 ClipboardPopup::ClipboardPopup(HistoryModel *model, QWidget *parent)
-    : QWidget(parent, Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
+    : QWidget(parent, popup::flags()),
       m_model(model),
       m_search(new QLineEdit(this)),
       m_list(new QListWidget(this)),
@@ -218,6 +217,7 @@ ClipboardPopup::ClipboardPopup(HistoryModel *model, QWidget *parent)
 {
   setWindowTitle(tr("Clipboard history"));
   setAttribute(Qt::WA_DeleteOnClose, false);
+  popup::prepare(this);
 
   m_search->setPlaceholderText(tr("Type to search…"));
   m_search->setClearButtonEnabled(false);
@@ -319,10 +319,8 @@ void ClipboardPopup::open()
   m_previewOn = false;
   m_preview->hide();
   rebuild();
-  placeAtCursor();
-  show();
-  raise();
-  activateWindow();
+  popup::place(this, true);
+  popup::show(this);
   m_search->setFocus();
 }
 
@@ -428,29 +426,9 @@ void ClipboardPopup::resizeToContent()
   const int chrome = m_search->sizeHint().height() + m_footer->sizeHint().height() + 8;
   const int height = std::min(maxSize.height(), listHeight + chrome);
   const int width = maxSize.width() + (m_previewOn ? kPreviewWidth + 4 : 0);
-  const QPoint topLeft = pos();
   resize(width, height);
   if (isVisible())
-    move(topLeft); // grows downwards, the top edge stays
-}
-
-void ClipboardPopup::placeAtCursor()
-{
-  const auto maxSize = Settings::value(Settings::Clipboard::PopupSize).toSize();
-  const QPoint cursor = QCursor::pos();
-  const QScreen *screen = QGuiApplication::screenAt(cursor);
-  if (screen == nullptr)
-    screen = QGuiApplication::primaryScreen();
-  const QRect area = screen->availableGeometry();
-  QRect frame(cursor, QSize(width(), std::max(height(), maxSize.height() / 4)));
-  // inside the screen the cursor is on
-  if (frame.right() > area.right())
-    frame.moveRight(area.right());
-  if (frame.bottom() > area.bottom())
-    frame.moveBottom(area.bottom());
-  frame.moveLeft(std::max(frame.left(), area.left()));
-  frame.moveTop(std::max(frame.top(), area.top()));
-  move(frame.topLeft());
+    popup::place(this, false); // grows downwards, the top edge stays, inside the screen
 }
 
 void ClipboardPopup::select(int row)
@@ -616,6 +594,7 @@ void ClipboardPopup::togglePinSelected()
 void ClipboardPopup::clear(bool includePinned)
 {
   m_dialogOpen = true;
+  popup::activateApp(); // the dialog is a window of its own
   const auto answer = QMessageBox::question(
       this, tr("Clear the clipboard history"),
       includePinned ? tr("Remove every entry, pinned ones too, on both computers?")
@@ -626,7 +605,7 @@ void ClipboardPopup::clear(bool includePinned)
     Q_EMIT clearHistory(includePinned);
     dismiss();
   } else {
-    activateWindow();
+    popup::show(this);
     m_search->setFocus();
   }
 }

@@ -1021,6 +1021,10 @@ void MainWindow::updateFingerprintButton()
 void MainWindow::hide()
 {
 #ifdef Q_OS_MACOS
+  // fork: order the window out first. Hiding only the app left it "visible",
+  // so anything that activated Deskflow again (the clipboard history popup)
+  // brought the main window back.
+  QMainWindow::hide();
   macOSNativeHide();
 #else
   QMainWindow::hide();

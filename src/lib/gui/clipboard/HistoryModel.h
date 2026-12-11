@@ -41,6 +41,9 @@ struct HistoryEntry
   }
 };
 
+//! What an entry with no title and no thumbnail is shown as ("Image · 25 KB")
+QString placeholderTitle(const HistoryEntry &e);
+
 class HistoryModel : public QObject
 {
   Q_OBJECT

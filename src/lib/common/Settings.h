@@ -66,8 +66,9 @@ public:
   {
     inline static const auto HistorySize = QStringLiteral("clipboard/historySize");
     inline static const auto IgnorePattern = QStringLiteral("clipboard/ignorePattern");
-    //! in the server config's keystroke syntax, e.g. "Shift+Super+v" (Super is
-    //! ⌘ on macOS); empty = no hotkey (until the switch from Maccy)
+    //! in the server config's keystroke syntax, e.g. "Shift+Super+v"; on macOS
+    //! Deskflow's Alt is ⌘ and Super is ⌥, and Cmd/Option are understood too
+    //! ("Shift+Cmd+v"); empty = no hotkey
     inline static const auto HistoryHotkey = QStringLiteral("clipboard/historyHotkey");
     inline static const auto PasteByDefault = QStringLiteral("clipboard/pasteByDefault");
     //! exact, fuzzy, regexp or mixed (Maccy's search modes)

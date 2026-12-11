@@ -12,11 +12,15 @@ if(APPLE)
     OSXHelpers.mm
     clipboard/PasteTarget.h
     clipboard/PasteTargetMac.mm
+    clipboard/PopupWindow.h
+    clipboard/PopupWindowMac.mm
   )
 else()
   set (platform_sources
     clipboard/PasteTarget.h
     clipboard/PasteTarget.cpp
+    clipboard/PopupWindow.h
+    clipboard/PopupWindow.cpp
   )
 endif()
 

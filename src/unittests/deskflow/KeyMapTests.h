@@ -20,6 +20,7 @@ private Q_SLOTS:
   void findBestKey_onlyOneRequiredDown_matchTwoRequiredChangesItem();
   void findBestKey_noRequiredDown_cannotMatch();
   void isCommand();
+  void macModifierNames();
   void mapkey();
   void parseModifiers_plusKey_keepsPlusAsKey();
   void parseKey_plusSymbol_parsesAsAsciiKey();

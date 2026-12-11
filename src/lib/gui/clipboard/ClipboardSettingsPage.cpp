@@ -31,10 +31,15 @@ ClipboardSettingsPage::ClipboardSettingsPage(QWidget *parent)
       m_ignore(new QLineEdit(this))
 {
   m_size->setRange(1, 999);
+#if defined(Q_OS_MAC)
+  m_hotkey->setPlaceholderText(tr("none, e.g. Shift+Cmd+v"));
+#else
   m_hotkey->setPlaceholderText(tr("none, e.g. Shift+Super+v"));
+#endif
   m_hotkey->setToolTip(
       tr("Opens the clipboard history on the computer the cursor is on. Written like the server "
-         "configuration's keystrokes; Super is ⌘ on a Mac. Takes effect when Deskflow restarts.")
+         "configuration's keystrokes (on a Mac, Alt is ⌘ and Super is ⌥; Cmd and Option also work). "
+         "Set it on the server. Takes effect when Deskflow restarts.")
   );
   m_searchMode->addItem(tr("Fuzzy"), QStringLiteral("fuzzy"));
   m_searchMode->addItem(tr("Exact"), QStringLiteral("exact"));

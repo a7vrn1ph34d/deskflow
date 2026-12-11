@@ -1137,6 +1137,36 @@ bool KeyMap::parseKey(const std::string &x, KeyID &key)
   return true;
 }
 
+std::string KeyMap::macModifierNames(const std::string &x)
+{
+  std::string out;
+  std::string::size_type b = 0;
+  while (b <= x.size()) {
+    std::string::size_type e = x.find('+', b);
+    if (e == std::string::npos) {
+      e = x.size();
+    }
+    std::string c = x.substr(b, e - b);
+    const auto tb = c.find_first_not_of(" \t");
+    const auto te = c.find_last_not_of(" \t");
+    std::string word = tb == std::string::npos ? "" : c.substr(tb, te - tb + 1);
+    std::string lower = word;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) { return std::tolower(ch); });
+    if (lower == "cmd" || lower == "command" || word == "\u2318") {
+      c.replace(tb, word.size(), "Alt");
+    } else if (lower == "option" || lower == "opt" || word == "\u2325") {
+      c.replace(tb, word.size(), "Super");
+    }
+    out += c;
+    if (e == x.size()) {
+      break;
+    }
+    out += '+';
+    b = e + 1;
+  }
+  return out;
+}
+
 bool KeyMap::parseModifiers(std::string &x, KeyModifierMask &mask)
 {
   // initialize tables

@@ -317,6 +317,14 @@ public:
   */
   static bool parseModifiers(std::string &, KeyModifierMask &);
 
+  //! fork: Mac modifier names in a keystroke
+  /*!
+  Rewrites the Mac names Cmd, Command and ⌘ to Alt, and Option, Opt and ⌥
+  to Super: on macOS, Deskflow's Alt is ⌘ and its Super is ⌥. Only whole
+  components between '+' are rewritten, in any letter case.
+  */
+  static std::string macModifierNames(const std::string &);
+
   //@}
 
 private:

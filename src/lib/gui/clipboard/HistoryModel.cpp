@@ -10,12 +10,24 @@
 
 #include <QDirIterator>
 #include <QFileInfo>
+#include <QLocale>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QUuid>
 
 namespace deskflow::gui::clipboard {
+
+QString placeholderTitle(const HistoryEntry &e)
+{
+  const auto size = QLocale().formattedDataSize(e.bytes, 0);
+  for (const auto &mime : e.mimes) {
+    if (mime.startsWith(QStringLiteral("image/")))
+      return QObject::tr("Image · %1").arg(size);
+  }
+  return e.mimes.isEmpty() ? QObject::tr("(empty)") : QObject::tr("%1 · %2").arg(e.mimes.first(), size);
+}
+
 
 HistoryModel::HistoryModel(QObject *parent, const QString &dir)
     : QObject(parent),
@@ -100,6 +112,8 @@ void HistoryModel::reload()
     if (const auto thumb = q.value(10).toByteArray(); !thumb.isEmpty())
       e.thumb = QImage::fromData(thumb);
     e.hasContent = q.value(11).toInt() != 0;
+    if (e.title.isEmpty() && e.thumb.isNull())
+      e.title = placeholderTitle(e); // e.g. an image with no thumbnail: not a blank row
     m_entries.append(std::move(e));
   }
   // let the core checkpoint the WAL: no reader left holding it

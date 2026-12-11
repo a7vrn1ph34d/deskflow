@@ -43,10 +43,14 @@ using namespace deskflow::server;
 namespace {
 
 //! fork (clipboard history): the hotkey setting, in the config's keystroke
-//! syntax ("Shift+Super+v"); nullptr when unset or not understood
+//! syntax ("Shift+Super+v"); on macOS also with Mac names ("Shift+Cmd+v";
+//! there Deskflow's Alt is ⌘ and Super is ⌥); nullptr when unset or not understood
 IPlatformComputer::KeyInfo *parseClipboardHotkey(const QString &setting)
 {
   std::string s = setting.trimmed().toStdString();
+#if defined(__APPLE__)
+  s = deskflow::KeyMap::macModifierNames(s);
+#endif
   if (s.empty()) {
     return nullptr;
   }
@@ -277,7 +281,10 @@ bool Server::setConfig(const ServerConfig &config)
   // fork (clipboard history): the history hotkey is caught here, so it works
   // wherever the cursor is; the popup opens on that computer
   if (auto *key = parseClipboardHotkey(Settings::value(Settings::Clipboard::HistoryHotkey).toString()); key != nullptr) {
-    LOG_INFO("clipboard history hotkey: %s", qPrintable(Settings::value(Settings::Clipboard::HistoryHotkey).toString()));
+    LOG_INFO(
+        "clipboard history hotkey: %s (%s)", qPrintable(Settings::value(Settings::Clipboard::HistoryHotkey).toString()),
+        deskflow::KeyMap::formatKey(key->m_key, key->m_mask).c_str()
+    );
     InputFilter::Rule rule(new InputFilter::KeystrokeCondition(m_events, key));
     rule.adoptAction(new InputFilter::CallbackAction("clipboardHistory", [this] { showClipboardHistory(); }), true);
     m_inputFilter->addFilterRule(rule);

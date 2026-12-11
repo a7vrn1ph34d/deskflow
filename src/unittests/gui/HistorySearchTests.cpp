@@ -7,11 +7,14 @@
 // The cases of Maccy's SearchTests.swift (commit 4f63376): the same titles,
 // the same results in the same order, the same scores and ranges.
 
+#include "gui/clipboard/HistoryModel.h"
 #include "gui/clipboard/HistorySearch.h"
 
 #include <QTest>
 
+using deskflow::gui::clipboard::HistoryEntry;
 using deskflow::gui::clipboard::HistorySearch;
+using deskflow::gui::clipboard::placeholderTitle;
 using Mode = HistorySearch::Mode;
 
 class HistorySearchTests : public QObject
@@ -23,6 +26,7 @@ private Q_SLOTS:
   void fuzzy();
   void regexp();
   void mixed();
+  void placeholderTitles();
 
 private:
   const QStringList m_titles = {
@@ -104,6 +108,19 @@ void HistorySearchTests::mixed()
   QCOMPARE(indexes(QStringLiteral("za"), Mode::Mixed), QList<int>({1}));
   QCOMPARE(indexes(QStringLiteral("b.z"), Mode::Mixed), QList<int>({0}));
   QCOMPARE(indexes(QStringLiteral("fbb"), Mode::Mixed), QList<int>({0, 1}));
+}
+
+void HistorySearchTests::placeholderTitles()
+{
+  // an entry with no title and no thumbnail (an image whose thumbnail could not be made)
+  HistoryEntry image;
+  image.mimes = {QStringLiteral("image/jpeg")};
+  image.bytes = 25912;
+  QVERIFY(placeholderTitle(image).startsWith(QStringLiteral("Image · ")));
+  HistoryEntry other;
+  other.mimes = {QStringLiteral("application/x-thing")};
+  QVERIFY(placeholderTitle(other).startsWith(QStringLiteral("application/x-thing · ")));
+  QCOMPARE(placeholderTitle(HistoryEntry{}), QStringLiteral("(empty)"));
 }
 
 QTEST_MAIN(HistorySearchTests)
