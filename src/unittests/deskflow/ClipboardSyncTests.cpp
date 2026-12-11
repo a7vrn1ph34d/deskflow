@@ -281,4 +281,27 @@ void ClipboardSyncTests::legacyConversion()
   back.close();
 }
 
+void ClipboardSyncTests::messagesAreSkippedWhenSyncIsOff()
+{
+  // a peer on another version streams an item although this end keeps the
+  // old protocol: every message is read off whole, the bytes after it stay
+  Connection c;
+  c.a.send(makeItem(40000, "skipped"));
+  c.aToB.bytes.append("NEXT"); // stands in for whatever the peer sends next
+  uint8_t code[4];
+  int skipped = 0;
+  while (c.bStream.getSize() > 4) {
+    c.bStream.read(code, 4);
+    QVERIFY(ClipboardSync::skipMessage(&c.bStream, code));
+    ++skipped;
+  }
+  QVERIFY(skipped >= 2); // the offer and at least one chunk
+  c.bStream.read(code, 4);
+  QCOMPARE(std::string(reinterpret_cast<char *>(code), 4), std::string("NEXT"));
+  QVERIFY(c.receivedByB.empty());
+
+  const uint8_t other[4] = {'D', 'M', 'M', 'V'};
+  QVERIFY(!ClipboardSync::skipMessage(&c.bStream, other));
+}
+
 QTEST_MAIN(ClipboardSyncTests)

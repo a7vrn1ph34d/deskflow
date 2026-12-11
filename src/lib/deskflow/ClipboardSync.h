@@ -48,8 +48,9 @@ public:
   static constexpr uint32_t kChunkBytes = 16 * 1024;
   static constexpr uint32_t kWindowBytes = 48 * 1024;
   //! 2: items are MIME-typed (ClipboardItem). Version 1 (IClipboard::marshall
-  //! bytes) was a prototype that never shipped; a peer below kVersion keeps
-  //! the old clipboard protocol.
+  //! bytes) was a prototype that never shipped. Both ends use background sync
+  //! only when their versions are equal; otherwise they keep the old
+  //! clipboard protocol (the payloads differ, the message framing does not).
   static constexpr uint16_t kVersion = 2;
 
   using ItemHandler = std::function<void(ClipboardItemPtr)>;
@@ -77,6 +78,12 @@ public:
   }
 
   static bool isV2Message(const uint8_t *code);
+
+  //! Read and drop one background-sync message whose code was already read:
+  //! a peer on another version sent it although sync is off here (an older
+  //! fork build enables sync whatever version the other end offered).
+  //! Returns false if \p code is not one or the message is cut short.
+  static bool skipMessage(deskflow::IStream *stream, const uint8_t *code);
 
 private:
   void pump();

@@ -39,6 +39,27 @@ bool ClipboardSync::isV2Message(const uint8_t *code)
          memcmp(code, kMsgDClipboardAck, 4) == 0 || memcmp(code, kMsgDClipboardCancel, 4) == 0;
 }
 
+bool ClipboardSync::skipMessage(deskflow::IStream *stream, const uint8_t *code)
+{
+  uint32_t a = 0;
+  uint32_t b = 0;
+  uint32_t c = 0;
+  std::string data;
+  bool ok = false;
+  if (memcmp(code, kMsgDClipboardOffer, 4) == 0)
+    ok = ProtocolUtil::readf(stream, kMsgDClipboardOffer + 4, &a, &b, &c, &data);
+  else if (memcmp(code, kMsgDClipboardChunk, 4) == 0)
+    ok = ProtocolUtil::readf(stream, kMsgDClipboardChunkRead + 4, &a, &data);
+  else if (memcmp(code, kMsgDClipboardAck, 4) == 0)
+    ok = ProtocolUtil::readf(stream, kMsgDClipboardAck + 4, &a, &b);
+  else if (memcmp(code, kMsgDClipboardCancel, 4) == 0)
+    ok = ProtocolUtil::readf(stream, kMsgDClipboardCancel + 4, &a);
+  else
+    return false;
+  LOG_DEBUG("clipboard sync message %c%c%c%c ignored: sync is off with this peer", code[0], code[1], code[2], code[3]);
+  return ok;
+}
+
 void ClipboardSync::send(ClipboardItemPtr item, bool urgent)
 {
   if (!item)

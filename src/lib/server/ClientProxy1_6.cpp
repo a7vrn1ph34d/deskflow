@@ -45,10 +45,10 @@ bool ClientProxy1_6::parseMessage(const uint8_t *code)
     if (m_clipboardSync) {
       return true;
     }
-    if (version < ClipboardSync::kVersion || !getServer()->supportsClipboardItems()) {
+    if (version != ClipboardSync::kVersion || !getServer()->supportsClipboardItems()) {
       LOG_INFO(
           "client \"%s\" offers clipboard v%d; staying with the old clipboard protocol (%s)", getName().c_str(), version,
-          version < ClipboardSync::kVersion ? "older version" : "this computer cannot read clipboard items"
+          version != ClipboardSync::kVersion ? "other version" : "this computer cannot read clipboard items"
       );
       return true;
     }
@@ -62,6 +62,9 @@ bool ClientProxy1_6::parseMessage(const uint8_t *code)
   }
   if (m_clipboardSync && ClipboardSync::isV2Message(code)) {
     return m_clipboardSync->handleMessage(code);
+  }
+  if (ClipboardSync::isV2Message(code)) {
+    return ClipboardSync::skipMessage(getStream(), code);
   }
   return ClientProxy1_5::parseMessage(code);
 }

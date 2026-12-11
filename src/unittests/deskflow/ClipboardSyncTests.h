@@ -21,6 +21,7 @@ private Q_SLOTS:
   void itemRoundTripsByMime();
   void fitWithinDropsLargestNonText();
   void legacyConversion();
+  void messagesAreSkippedWhenSyncIsOff();
 
 private:
   Log m_log;

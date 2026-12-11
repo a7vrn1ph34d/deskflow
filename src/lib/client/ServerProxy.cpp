@@ -162,8 +162,11 @@ bool ServerProxy::handleClipboardV2Message(const uint8_t *code)
   if (memcmp(code, kMsgCClipboardV2, 4) == 0) {
     uint16_t version = 0;
     ProtocolUtil::readf(m_stream, kMsgCClipboardV2 + 4, &version);
-    if (version < ClipboardSync::kVersion) {
-      LOG_INFO("server offers clipboard v%d, older than ours; staying with the old clipboard protocol", version);
+    if (version != ClipboardSync::kVersion) {
+      LOG_INFO(
+          "server offers clipboard v%d, ours is v%d; staying with the old clipboard protocol", version,
+          ClipboardSync::kVersion
+      );
       return true;
     }
     if (!m_clipboardSync) {
@@ -177,6 +180,9 @@ bool ServerProxy::handleClipboardV2Message(const uint8_t *code)
   if (m_clipboardSync && ClipboardSync::isV2Message(code)) {
     m_clipboardSync->setMaxBytes(m_client->getMaximumClipboardReceiveSizeBytes());
     return m_clipboardSync->handleMessage(code);
+  }
+  if (ClipboardSync::isV2Message(code)) {
+    return ClipboardSync::skipMessage(m_stream, code);
   }
   return false;
 }
