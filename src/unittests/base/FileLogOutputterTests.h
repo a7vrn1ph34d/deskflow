@@ -20,14 +20,18 @@ private Q_SLOTS:
   void init();
   void write_multipleMessages_appendsEachLine();
   void write_sizeLimitExceeded_preservesPreviousLog();
-  void write_rotatedLogExists_replacesIt();
+  void write_rotatedLogExists_shiftsIt();
+  void write_moreRotationsThanKept_dropsOldest();
 
 private:
-  QString rotatedFileName() const;
+  QString rotatedFileName(int n = 1) const;
   void growLogPastSizeLimit(FileLogOutputter &outputter, const QString &marker);
   static QString readAll(const QString &fileName);
 
-  static constexpr int s_paddingSize = 64 * 1024;
+  // small limits so a test writes a few hundred KB, not the 16 MB default
+  static constexpr qint64 s_sizeLimit = 256 * 1024;
+  static constexpr int s_keep = 2;
+  static constexpr int s_paddingSize = 16 * 1024;
   static constexpr int s_maxPaddingWrites = 64;
 
   QTemporaryDir m_dir;

@@ -15,10 +15,6 @@
 #include <QString>
 #include <QTextStream>
 
-// fork: keep about two weeks of diagnostics (upstream kept 1 MB + one old file,
-// about a day here): rotate at 16 MB, keep 8 old files (.1 newest .. .8 oldest).
-constexpr auto s_logFileSizeLimit = 16 * 1024 * 1024;
-constexpr int s_logFileKeep = 8;
 
 //
 // StopLogOutputter
@@ -119,7 +115,11 @@ SystemLogger::~SystemLogger()
 // FileLogOutputter
 //
 
-FileLogOutputter::FileLogOutputter(const QString &logFile)
+// fork: the defaults (16 MB, 8 old files) keep about two weeks of diagnostics;
+// upstream kept 1 MB and one old file, about a day here.
+FileLogOutputter::FileLogOutputter(const QString &logFile, qint64 sizeLimit, int keep)
+    : m_sizeLimit{sizeLimit},
+      m_keep{keep < 1 ? 1 : keep}
 {
   setLogFilename(logFile);
 }
@@ -139,9 +139,9 @@ bool FileLogOutputter::write(LogLevel::Level, const QString &message)
   QTextStream(&file) << message << Qt::endl;
   file.close();
 
-  if (file.size() > s_logFileSizeLimit) {
-    QFile::remove(QStringLiteral("%1.%2").arg(m_fileName).arg(s_logFileKeep));
-    for (int i = s_logFileKeep - 1; i >= 1; --i) {
+  if (file.size() > m_sizeLimit) {
+    QFile::remove(QStringLiteral("%1.%2").arg(m_fileName).arg(m_keep));
+    for (int i = m_keep - 1; i >= 1; --i) {
       QFile::rename(QStringLiteral("%1.%2").arg(m_fileName).arg(i), QStringLiteral("%1.%2").arg(m_fileName).arg(i + 1));
     }
     QFile::rename(m_fileName, QStringLiteral("%1.1").arg(m_fileName));
