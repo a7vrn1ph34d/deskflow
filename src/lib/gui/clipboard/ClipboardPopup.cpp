@@ -241,13 +241,20 @@ ClipboardPopup::ClipboardPopup(HistoryModel *model, QWidget *parent)
   m_preview->hide();
 
   m_footer->setText(
-      tr("↩ copy · ⌥↩ paste · ⌥⇧↩ plain · ⌥⌫ delete · ⌥P pin · ⌃Space preview · %1, settings").arg(kCommandSign)
+#ifdef Q_OS_MACOS
+      tr("↩ copy · ⌥↩ paste · ⌥⇧↩ plain · ⌥⌫ delete · ⌥P pin · ⌃Space preview · ⌘, settings")
+#else
+      // same words as the row hints: Alt+ and Ctrl+, not the Mac signs
+      tr("Enter copy · Alt+Enter paste · Alt+Shift+Enter plain · Alt+Backspace delete · Alt+P pin · "
+         "Ctrl+Space preview · Ctrl+, settings")
+#endif
   );
   m_footer->setForegroundRole(QPalette::PlaceholderText);
   auto font = m_footer->font();
   font.setPointSizeF(font.pointSizeF() * 0.85);
   m_footer->setFont(font);
   m_footer->setMargin(4);
+  m_footer->setWordWrap(true);
 
   auto *column = new QVBoxLayout;
   column->setContentsMargins(0, 0, 0, 0);

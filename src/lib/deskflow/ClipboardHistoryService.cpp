@@ -337,6 +337,7 @@ void ClipboardHistoryService::copy(const std::string &id, int mode)
     if (auto plain = builder.build(ClipboardItem::kTransient))
       item = plain;
   }
+  LOG_INFO("clipboard history: copying %s%s", id.substr(0, 12).c_str(), mode == 2 ? " as plain text" : "");
   m_hub.restore(item);
   ipcSendToClient(QStringLiteral("clipReady"), QStringLiteral("%1:%2").arg(QString::fromStdString(id)).arg(mode));
 }
