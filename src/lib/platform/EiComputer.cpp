@@ -95,8 +95,11 @@ EiComputer::EiComputer(bool isPrimary, IEventQueue *events, bool usePortal)
       const auto mode = Settings::value(Settings::Client::RemoteDesktop).toString();
 #ifdef HAVE_GNOME_DESKTOP
       // the keyboard must be the uhid one too: keys it cannot send go through libei
+      // (brightness, volume and other keys it has no position for go through
+      // the special keys device)
       if (mode == QStringLiteral("auto") && m_preferKernelPointer && kernelPointer(nullptr) &&
-          Settings::value(Settings::Client::UhidKeyboard).toBool() && GnomeDesktop::isUsable()) {
+          Settings::value(Settings::Client::UhidKeyboard).toBool() && GnomeDesktop::isUsable() &&
+          kernelKeysAvailable()) {
         LOG_INFO(
             "remote desktop: none (keyboard, mouse and touchpad are kernel devices, the clipboard goes through "
             "Xwayland)"
@@ -514,10 +517,27 @@ void EiComputer::fakeScreenZoom(uint8_t action, int32_t ratioMilli) const
   }
 }
 
+bool EiComputer::kernelKeysAvailable()
+{
+  if (!m_kernelKeys)
+    m_kernelKeys = std::make_unique<deskflow::UinputKeys>();
+  return m_kernelKeys->isAvailable();
+}
+
 void EiComputer::fakeKey(uint32_t keycode, bool isDown) const
 {
-  if (!m_eiKeyboard)
+  if (!m_eiKeyboard) {
+    // fork: no session (GnomeDesktop): the special keys device
+    if (m_kernelKeys && m_kernelKeys->isAvailable()) {
+      m_keyState->updateXkbState(keycode + 8, isDown);
+      m_kernelKeys->key(keycode, isDown);
+      if (m_activity)
+        m_activity->pulseThrottled();
+    } else {
+      LOG_DEBUG("key %u dropped: no keyboard to send it through", keycode);
+    }
     return;
+  }
 
   auto xkbKeycode = keycode + 8;
   m_keyState->updateXkbState(xkbKeycode, isDown);

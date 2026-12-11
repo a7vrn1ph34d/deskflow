@@ -9,6 +9,7 @@
 
 #include "platform/GnomeMagnifier.h"
 #include "platform/UinputActivity.h"
+#include "platform/UinputKeys.h"
 #include "platform/UinputPointer.h"
 #include "platform/UinputTouchpad.h"
 #include "deskflow/ClipboardItem.h"
@@ -120,6 +121,8 @@ protected:
   std::string getSecureInputApp() const override;
 
   void updateShape();
+  //! fork: create the special keys device if needed (see UinputKeys)
+  bool kernelKeysAvailable();
   //! fork: \p w and \p h are the right and bottom edges, as updateShape computes them
   void applyShape(std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h);
   void addDevice(ei_device *device);
@@ -184,6 +187,9 @@ private:
   std::unique_ptr<deskflow::UinputActivity> m_activity;
   // fork: kernel pointer for the relayed mouse (secondary only, see UinputPointer)
   mutable std::unique_ptr<deskflow::UinputPointer> m_kernelPointer;
+  // fork: keys the uhid keyboard cannot send, when there is no libei keyboard
+  // (no remote desktop session, see GnomeDesktop)
+  std::unique_ptr<deskflow::UinputKeys> m_kernelKeys;
   bool m_preferKernelPointer = true;
   //! fork: whether relayed mouse input goes to the kernel pointer instead of
   //! the libei device \p eiDevice (nullptr: there is none)

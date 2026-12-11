@@ -179,6 +179,8 @@ elseif(UNIX)
       RtkitPriority.cpp
       RtkitPriority.h
       UinputActivity.cpp
+      UinputKeys.cpp
+      UinputKeys.h
       UinputActivity.h
       UinputPointer.cpp
       UinputPointer.h
