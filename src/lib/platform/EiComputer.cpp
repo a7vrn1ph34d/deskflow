@@ -13,6 +13,7 @@
 #include "common/Constants.h"
 #include "common/Settings.h"
 #include "deskflow/App.h"
+#include "deskflow/ClipboardSync.h"
 #include "deskflow/IComputer.h"
 #include "deskflow/OptionTypes.h"
 #include "platform/EiClipboard.h"
@@ -20,6 +21,9 @@
 #include "platform/EiKeyState.h"
 #include "platform/PortalInputCapture.h"
 #include "platform/PortalRemoteDesktop.h"
+#ifdef HAVE_LIBPORTAL_CLIPBOARD
+#include "platform/PortalClipboard.h"
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -188,6 +192,21 @@ bool EiComputer::getClipboard(ClipboardID id, IClipboard *clipboard) const
     }
     return IClipboard::copy(clipboard, sourceClipboard);
   }
+
+#ifdef HAVE_LIBPORTAL_CLIPBOARD
+  // fork (clipboard v2): the portal clipboard is kept as an item; old-protocol
+  // servers get it converted
+  if (m_portalRemoteDesktop) {
+    if (auto item = clipboardItem(); item && id == kClipboardClipboard) {
+      PortalClipboard::itemToLegacy(*item, *clipboard);
+    } else {
+      clipboard->open(0);
+      clipboard->empty();
+      clipboard->close();
+    }
+    return true;
+  }
+#endif
 
   // Otherwise use our own clipboard
   if (!m_clipboard) {
@@ -546,6 +565,14 @@ bool EiComputer::setClipboard(ClipboardID id, const IClipboard *clipboard)
     return IClipboard::copy(targetClipboard, clipboard);
   }
 
+#ifdef HAVE_LIBPORTAL_CLIPBOARD
+  if (m_portalRemoteDesktop) {
+    if (id == kClipboardClipboard)
+      setClipboardItem(ClipboardItem::fromLegacy(*clipboard));
+    return true;
+  }
+#endif
+
   // Otherwise use our own clipboard
   if (!m_clipboard) {
     return false;
@@ -558,6 +585,46 @@ bool EiComputer::setClipboard(ClipboardID id, const IClipboard *clipboard)
   }
 
   return ok;
+}
+
+bool EiComputer::supportsClipboardItems() const
+{
+#ifdef HAVE_LIBPORTAL_CLIPBOARD
+  return m_portalRemoteDesktop != nullptr;
+#else
+  return false;
+#endif
+}
+
+void EiComputer::setClipboardItem(ClipboardItemPtr item)
+{
+  if (!item)
+    return;
+  {
+    std::scoped_lock lock(m_clipboardItemMutex);
+    m_clipboardItem = std::move(item);
+  }
+  if (m_portalRemoteDesktop)
+    m_portalRemoteDesktop->claimClipboard();
+}
+
+ClipboardItemPtr EiComputer::clipboardItem() const
+{
+  std::scoped_lock lock(m_clipboardItemMutex);
+  return m_clipboardItem;
+}
+
+void EiComputer::onLocalClipboardItem(ClipboardItemPtr item) const
+{
+  {
+    std::scoped_lock lock(m_clipboardItemMutex);
+    m_clipboardItem = item;
+  }
+  // v2 peers take the item; old-protocol servers are told the clipboard changed
+  m_events->addEvent(
+      Event(EventTypes::ClipboardItemReady, getEventTarget(), new ClipboardItemEventData(std::move(item)))
+  );
+  sendClipboardEvent(EventTypes::ClipboardGrabbed, kClipboardClipboard);
 }
 
 void EiComputer::checkClipboards()

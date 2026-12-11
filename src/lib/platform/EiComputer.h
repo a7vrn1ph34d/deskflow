@@ -10,6 +10,7 @@
 #include "platform/GnomeMagnifier.h"
 #include "platform/UinputActivity.h"
 #include "platform/UinputTouchpad.h"
+#include "deskflow/ClipboardItem.h"
 #include "deskflow/IComputer.h"
 #include "deskflow/PlatformComputer.h"
 #ifdef HAVE_LIBPORTAL_SHORTCUTS
@@ -96,11 +97,13 @@ public:
   // Send clipboard event (needed by PortalInputCapture)
   void sendClipboardEvent(EventTypes type, ClipboardID id) const;
 
-  // Local clipboard cache (used by PortalRemoteDesktop to land selection reads)
-  EiClipboard *getClipboardCache() const
-  {
-    return m_clipboard;
-  }
+  // fork (clipboard v2): the remote-desktop portal clipboard as items
+  bool supportsClipboardItems() const override;
+  void setClipboardItem(ClipboardItemPtr item) override;
+  //! The item this machine's clipboard holds for the portal (any thread)
+  ClipboardItemPtr clipboardItem() const;
+  //! A program here copied \p item (portal glib thread): keep it, tell the client
+  void onLocalClipboardItem(ClipboardItemPtr item) const;
 
   // Maximum clipboard size in KB, configured by the server
   size_t maximumClipboardSize() const
@@ -161,8 +164,11 @@ private:
   std::bitset<NumButtonIDs> m_buttons;
 
   // clipboard stuff
-  EiClipboard *m_clipboard = nullptr;
+  EiClipboard *m_clipboard = nullptr; // socket backend and builds without the portal clipboard
   size_t m_maximumClipboardSize = INT_MAX;
+  // fork (clipboard v2): set on the core thread, read on the glib thread
+  mutable std::mutex m_clipboardItemMutex;
+  mutable ClipboardItemPtr m_clipboardItem;
 
   std::vector<ei_device *> m_eiDevices;
 
