@@ -23,6 +23,8 @@ private Q_SLOTS:
   void deleteAndPinMadeApartReachThePeer();
   void largeContentStaysBehind();
   void titlesAndThumbnails();
+  void maccyImport();
+  void maccyImportDryRun();
 
 private:
   Log m_log;

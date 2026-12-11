@@ -7,9 +7,15 @@
 #include "ClipboardHistoryTests.h"
 
 #include "deskflow/ClipboardHistory.h"
+#include "deskflow/MaccyImport.h"
 
 #include <QBuffer>
 #include <QImage>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QTemporaryDir>
+
+#include <map>
 
 #include <string>
 #include <vector>
@@ -273,8 +279,8 @@ void ClipboardHistoryTests::largeContentStaysBehind()
 void ClipboardHistoryTests::titlesAndThumbnails()
 {
   ClipboardItem::Builder files;
-  files.add("text/uri-list", "file:///home/simon/a%20b.txt\r\nfile:///tmp/c.png\r\n");
-  QCOMPARE(ClipboardHistory::titleFor(*files.build(0)), std::string("file:///home/simon/a b.txt\nfile:///tmp/c.png"));
+  files.add("text/uri-list", "file:///home/simon/a%20b.txt\r\nfile:///tmp/c.png\r\nsmb://nas/x%20y\r\n");
+  QCOMPARE(ClipboardHistory::titleFor(*files.build(0)), std::string("/home/simon/a b.txt\n/tmp/c.png\nsmb://nas/x y"));
   ClipboardItem::Builder html;
   html.add(deskflow::mime::kHtml, "<b>bold</b> text");
   QCOMPARE(ClipboardHistory::titleFor(*html.build(0)), std::string("bold text"));
@@ -286,6 +292,163 @@ void ClipboardHistoryTests::titlesAndThumbnails()
   QVERIFY(decoded.loadFromData(reinterpret_cast<const uchar *>(thumb.data()), static_cast<int>(thumb.size())));
   QVERIFY(std::max(decoded.width(), decoded.height()) <= ClipboardHistory::kThumbSide);
   QVERIFY(ClipboardHistory::thumbnailFor(*text("no image")).empty());
+}
+
+namespace {
+
+//! A Maccy database with the schema of Maccy 2 (Core Data, read off a real one)
+struct MaccyDatabase
+{
+  QTemporaryDir dir;
+  QString path;
+  int item = 0;
+
+  MaccyDatabase()
+  {
+    path = dir.filePath(QStringLiteral("Storage.sqlite"));
+    auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("maccy-fixture"));
+    db.setDatabaseName(path);
+    QVERIFY(db.open());
+    QSqlQuery q(db);
+    QVERIFY(q.exec(QStringLiteral(
+        "CREATE TABLE ZHISTORYITEM ( Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, Z_OPT INTEGER, ZNUMBEROFCOPIES INTEGER,"
+        " ZFIRSTCOPIEDAT TIMESTAMP, ZLASTCOPIEDAT TIMESTAMP, ZAPPLICATION VARCHAR, ZPIN VARCHAR, ZTITLE VARCHAR )"
+    )));
+    QVERIFY(q.exec(QStringLiteral(
+        "CREATE TABLE ZHISTORYITEMCONTENT ( Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, Z_OPT INTEGER, ZITEM INTEGER,"
+        " ZTYPE VARCHAR, ZVALUE BLOB )"
+    )));
+  }
+  ~MaccyDatabase()
+  {
+    QSqlDatabase::database(QStringLiteral("maccy-fixture")).close();
+    QSqlDatabase::removeDatabase(QStringLiteral("maccy-fixture"));
+  }
+  //! times are Core Data seconds (since 2001-01-01)
+  void add(double first, double last, int copies, const QString &pin, std::vector<std::pair<QString, QByteArray>> contents)
+  {
+    ++item;
+    QSqlQuery q(QSqlDatabase::database(QStringLiteral("maccy-fixture")));
+    q.prepare(QStringLiteral(
+        "INSERT INTO ZHISTORYITEM (Z_PK, ZNUMBEROFCOPIES, ZFIRSTCOPIEDAT, ZLASTCOPIEDAT, ZPIN, ZTITLE)"
+        " VALUES (?, ?, ?, ?, ?, 'title')"
+    ));
+    q.addBindValue(item);
+    q.addBindValue(copies);
+    q.addBindValue(first);
+    q.addBindValue(last);
+    q.addBindValue(pin.isEmpty() ? QVariant() : QVariant(pin));
+    QVERIFY(q.exec());
+    for (const auto &[type, value] : contents) {
+      QSqlQuery c(QSqlDatabase::database(QStringLiteral("maccy-fixture")));
+      c.prepare(QStringLiteral("INSERT INTO ZHISTORYITEMCONTENT (ZITEM, ZTYPE, ZVALUE) VALUES (?, ?, ?)"));
+      c.addBindValue(item);
+      c.addBindValue(type);
+      c.addBindValue(value);
+      QVERIFY(c.exec());
+    }
+  }
+};
+
+QByteArray tiff()
+{
+  QImage img(8, 4, QImage::Format_RGB32);
+  img.fill(Qt::red);
+  QByteArray out;
+  QBuffer buffer(&out);
+  buffer.open(QIODevice::WriteOnly);
+  img.save(&buffer, "TIFF");
+  return out;
+}
+
+std::string mimesOf(const ClipboardHistory::Entry &e)
+{
+  std::string out;
+  for (const auto &m : e.mimes)
+    out += (out.empty() ? "" : " ") + m.mime;
+  return out;
+}
+
+} // namespace
+
+void ClipboardHistoryTests::maccyImport()
+{
+  MaccyDatabase maccy;
+  const auto utf16 = QStringLiteral("wide\r\ntext");
+  maccy.add(100, 100, 1, {}, {{"public.utf8-plain-text", "plain\r\nline"}});
+  maccy.add(200, 300, 3, {}, {{"public.html", "<b>bold</b>"}, {"public.utf8-plain-text", "bold"},
+                             {"org.chromium.source-url", "https://example.org"}});
+  maccy.add(400, 400, 1, {}, {{"public.tiff", tiff()}});
+  maccy.add(500, 500, 1, {}, {{"public.file-url", "file:///tmp/a%20b.txt"}, {"public.file-url", "file:///tmp/c.txt"},
+                             {"public.utf8-plain-text", "a b.txt"}});
+  maccy.add(600, 600, 1, {}, {{"public.utf8-plain-text", "hunter2"}, {"org.nspasteboard.ConcealedType", ""}});
+  maccy.add(700, 700, 1, {}, {{"public.utf8-plain-text", "dictated"}, {"org.nspasteboard.TransientType", ""}});
+  maccy.add(800, 800, 1, {}, {{"public.utf16-plain-text",
+                              QByteArray(reinterpret_cast<const char *>(utf16.utf16()), utf16.size() * 2)}});
+  maccy.add(900, 900, 2, QStringLiteral("b"), {{"public.utf8-plain-text", "pinned one"}});
+  maccy.add(950, 950, 1, {}, {{"com.apple.is-remote-clipboard", "1"}}); // nothing Deskflow reads
+
+  QTemporaryDir dir;
+  ClipboardHistory h("m2");
+  QVERIFY(h.open(dir.path()));
+  QCOMPARE(deskflow::clipboard::importMaccyHistory(maccy.path, h), 6);
+
+  std::map<std::string, ClipboardHistory::Entry> byTitle;
+  for (const auto &e : h.entries())
+    byTitle[e.displayTitle()] = e;
+  QCOMPARE(byTitle.size(), size_t{6});
+  QCOMPARE(h.entries().front().displayTitle(), std::string("pinned one"));
+  QVERIFY(h.entries().front().pinned);
+
+  // newlines become \n; Core Data seconds become Unix milliseconds
+  const auto plain = h.entries().back();
+  QCOMPARE(mimesOf(plain), std::string("text/plain;charset=utf-8"));
+  QCOMPARE(h.content(plain.id)->find(deskflow::mime::kText)->data, std::string("plain\nline"));
+  QCOMPARE(plain.lastCopied, int64_t{(978307200 + 100) * 1000LL});
+
+  QVERIFY(byTitle.contains("bold"));
+  QCOMPARE(byTitle["bold"].copies, 3);
+  QCOMPARE(byTitle["bold"].firstCopied, int64_t{(978307200 + 200) * 1000LL});
+  QVERIFY(h.content(byTitle["bold"].id)->has(deskflow::mime::kHtml));
+
+  bool image = false;
+  for (const auto &e : h.entries())
+    image = image || mimesOf(e) == std::string(deskflow::mime::kPng);
+  QVERIFY(image); // TIFF became PNG
+
+  const auto files = h.content(byTitle["/tmp/a b.txt\n/tmp/c.txt"].id);
+  QVERIFY(files);
+  QCOMPARE(files->find("text/uri-list")->data, std::string("file:///tmp/a%20b.txt\r\nfile:///tmp/c.txt\r\n"));
+
+  QVERIFY(byTitle.contains("wide\ntext") || byTitle.contains("wide text"));
+  QVERIFY(!byTitle.contains("hunter2"));
+  QVERIFY(!byTitle.contains("dictated"));
+}
+
+// Not a real test: imports a real Maccy database into a throw-away history and
+// prints counts only (no content), to check an import before doing it for real.
+//   DESKFLOW_MACCY_DB=<copy of Storage.sqlite> ClipboardHistoryTests maccyImportDryRun
+void ClipboardHistoryTests::maccyImportDryRun()
+{
+  const auto path = qEnvironmentVariable("DESKFLOW_MACCY_DB");
+  if (path.isEmpty())
+    QSKIP("set DESKFLOW_MACCY_DB to a copy of Maccy's Storage.sqlite");
+  QTemporaryDir dir;
+  ClipboardHistory h("dry-run");
+  QVERIFY(h.open(dir.path()));
+  h.setLimit(1000);
+  const int imported = deskflow::clipboard::importMaccyHistory(path, h);
+  std::map<std::string, int> kinds;
+  int pinned = 0;
+  int empty = 0;
+  for (const auto &e : h.entries()) {
+    ++kinds[mimesOf(e)];
+    pinned += e.pinned ? 1 : 0;
+    empty += e.displayTitle().empty() ? 1 : 0;
+  }
+  qInfo("imported %d, entries %zu, pinned %d, without a title %d", imported, h.entries().size(), pinned, empty);
+  for (const auto &[k, n] : kinds)
+    qInfo("  %4d  %s", n, k.c_str());
 }
 
 QTEST_MAIN(ClipboardHistoryTests)

@@ -224,8 +224,11 @@ std::string ClipboardHistory::titleFor(const ClipboardItem &item)
   if (const auto *uris = item.find(kUriList); uris != nullptr) {
     QStringList files;
     for (const auto &line : QString::fromUtf8(bytes(uris->data)).split(QRegularExpression("[\r\n]+"), Qt::SkipEmptyParts)) {
-      if (!line.startsWith('#'))
-        files << QUrl::fromPercentEncoding(line.toUtf8());
+      if (line.startsWith('#'))
+        continue;
+      // a local file shows as its path, like the text Finder puts beside it
+      const QUrl url(line);
+      files << (url.isLocalFile() ? url.toLocalFile() : QUrl::fromPercentEncoding(line.toUtf8()));
     }
     title = files.join('\n');
   } else if (const auto *text = item.find(deskflow::mime::kText); text != nullptr) {
