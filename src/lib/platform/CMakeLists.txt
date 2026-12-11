@@ -168,6 +168,8 @@ elseif(UNIX)
       EiEventQueueBuffer.h
       EiKeyState.cpp
       EiKeyState.h
+      TextEditKeys.cpp
+      TextEditKeys.h
       UinputTouchpad.cpp
       UinputTouchpad.h
       GnomeMagnifier.cpp

@@ -14,7 +14,11 @@
 #include "platform/XDGKeyUtil.h"
 
 #include <cstddef>
+#include <cstdlib>
+#include <fstream>
 #include <memory>
+#include <sstream>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace deskflow {
@@ -374,4 +378,160 @@ void EiKeyState::clearStaleModifiers()
   m_xkbState = xkb_state_new(m_xkbKeymap);
   xkb_state_update_mask(m_xkbState, 0, 0, lockedMods, 0, 0, lockedLayout);
 }
+// ---------------------------------------------------------------------------
+// fork: macOS text editing keys on Linux (2026-12-11).
+//
+// The server sends Mac Control as Super (modifierCtrl=super), which this machine's xkb option
+// homelab:mac_ctrl turns into Super+Ctrl. Programs need a plain Home for "line start", so the
+// held Control key has to be released first. The compositor counts presses per key across all
+// devices, so only the device that pressed it (this one) can release it: release our Mac Control
+// keys, send the table's keys, press them again. In terminals nothing is translated (like macOS,
+// the shell handles Control+A itself); the GNOME extension homelab-keys writes the focus kind to
+// $XDG_RUNTIME_DIR/homelab-keys/focus ("terminal" or "other") on every focus change.
+//
+// Table: $DESKFLOW_TEXT_EDIT_KEYS or /etc/homelab-intel-mbp/text-keys.conf (absent = feature off),
+// reloaded when its modification time changes.
+
+namespace {
+std::string textEditTablePath()
+{
+  if (const char *env = std::getenv("DESKFLOW_TEXT_EDIT_KEYS"); env && *env)
+    return env;
+  return "/etc/homelab-intel-mbp/text-keys.conf";
+}
+
+std::string focusFilePath()
+{
+  const char *runtime = std::getenv("XDG_RUNTIME_DIR");
+  if (!runtime || !*runtime)
+    return {};
+  return std::string(runtime) + "/homelab-keys/focus";
+}
+
+long long fileStamp(const std::string &path)
+{
+  struct stat st{};
+  if (stat(path.c_str(), &st) != 0)
+    return -1;
+  return static_cast<long long>(st.st_mtim.tv_sec) * 1000000000LL + st.st_mtim.tv_nsec;
+}
+} // namespace
+
+bool EiKeyState::focusIsTerminal()
+{
+  const auto path = focusFilePath();
+  std::ifstream in(path);
+  std::string kind;
+  if (!(in >> kind)) {
+    // no extension running: do not translate, a terminal could be in front
+    if (!m_textEditFocusWarned)
+      LOG_WARN("text edit keys: focus file %s missing, not translating", path.c_str());
+    m_textEditFocusWarned = true;
+    return true;
+  }
+  m_textEditFocusWarned = false;
+  return kind != "other";
+}
+
+const TextEditKeys::Sequence *EiKeyState::textEditSequence(KeyID id, KeyModifierMask mask)
+{
+  if (!TextEditKeys::isMacControlChord(mask))
+    return nullptr;
+
+  if (m_textEditPath.empty())
+    m_textEditPath = textEditTablePath();
+  if (const auto stamp = fileStamp(m_textEditPath); stamp != m_textEditStamp) {
+    m_textEditStamp = stamp;
+    std::ifstream in(m_textEditPath);
+    std::stringstream text;
+    text << in.rdbuf();
+    std::vector<std::string> errors;
+    m_textEditKeys.parse(stamp < 0 ? std::string() : text.str(), &errors);
+    for (const auto &e : errors)
+      LOG_WARN("text edit keys: %s: %s", m_textEditPath.c_str(), e.c_str());
+    LOG_INFO("text edit keys: %zu entries from %s", m_textEditKeys.size(), m_textEditPath.c_str());
+  }
+
+  const auto *seq = m_textEditKeys.lookup(id);
+  if (!seq || focusIsTerminal())
+    return nullptr;
+  return seq;
+}
+
+std::uint32_t EiKeyState::evdevCodeForKeysym(std::uint32_t keysym) const
+{
+  const auto min = xkb_keymap_min_keycode(m_xkbKeymap);
+  const auto max = xkb_keymap_max_keycode(m_xkbKeymap);
+  for (auto keycode = min; keycode <= max; keycode++) {
+    const xkb_keysym_t *syms;
+    if (xkb_keymap_key_get_syms_by_level(m_xkbKeymap, keycode, 0, 0, &syms) > 0 && syms[0] == keysym)
+      return keycode - 8;
+  }
+  return 0;
+}
+
+void EiKeyState::sendTextEdit(const TextEditKeys::Sequence &seq, KeyModifierMask mask)
+{
+  // the Mac Control keys we hold (on this machine they produce Super_L/Super_R)
+  std::vector<std::uint32_t> held;
+  for (const auto sym : {XKB_KEY_Super_L, XKB_KEY_Super_R}) {
+    const auto code = evdevCodeForKeysym(sym);
+    if (code && isKeyDown(static_cast<KeyButton>(code)))
+      held.push_back(code);
+  }
+  const auto shiftCode = evdevCodeForKeysym(XKB_KEY_Shift_L);
+  const bool shiftHeld = (mask & KeyModifierShift) != 0;
+
+  for (const auto code : held)
+    m_computer->fakeKey(code, false);
+  for (const auto &step : seq) {
+    const auto code = evdevCodeForKeysym(step.keysym);
+    if (!code) {
+      LOG_WARN("text edit keys: no key produces keysym 0x%04x", step.keysym);
+      continue;
+    }
+    const bool addShift = step.shift && !shiftHeld && shiftCode;
+    if (addShift)
+      m_computer->fakeKey(shiftCode, true);
+    m_computer->fakeKey(code, true);
+    m_computer->fakeKey(code, false);
+    if (addShift)
+      m_computer->fakeKey(shiftCode, false);
+  }
+  for (const auto code : held)
+    m_computer->fakeKey(code, true);
+}
+
+void EiKeyState::fakeKeyDown(KeyID id, KeyModifierMask mask, KeyButton button, const std::string &lang)
+{
+  if (const auto *seq = textEditSequence(id, mask)) {
+    LOG_DEBUG("text edit keys: Mac Control+%c (mask %04x) -> %zu keys", static_cast<char>(id), mask, seq->size());
+    m_textEditButtons.insert(button);
+    sendTextEdit(*seq, mask);
+    return;
+  }
+  KeyState::fakeKeyDown(id, mask, button, lang);
+}
+
+bool EiKeyState::fakeKeyRepeat(
+    KeyID id, KeyModifierMask mask, std::int32_t count, KeyButton button, const std::string &lang
+)
+{
+  if (m_textEditButtons.count(button)) {
+    if (const auto *seq = textEditSequence(id, mask)) {
+      for (std::int32_t i = 0; i < count; i++)
+        sendTextEdit(*seq, mask);
+    }
+    return true;
+  }
+  return KeyState::fakeKeyRepeat(id, mask, count, button, lang);
+}
+
+bool EiKeyState::fakeKeyUp(KeyButton button)
+{
+  if (m_textEditButtons.erase(button))
+    return true;
+  return KeyState::fakeKeyUp(button);
+}
+
 } // namespace deskflow

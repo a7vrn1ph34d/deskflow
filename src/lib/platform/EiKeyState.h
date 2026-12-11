@@ -9,6 +9,10 @@
 
 #include "deskflow/KeyState.h"
 #include "platform/EiComputer.h"
+#include "platform/TextEditKeys.h"
+
+#include <set>
+#include <string>
 
 #include <xkbcommon/xkbcommon.h>
 
@@ -38,6 +42,12 @@ public:
   void updateLockedModifiers(xkb_mod_mask_t lockedMods);
   void clearStaleModifiers() override;
 
+  // fork: macOS text editing keys (Control+A = line start...), see TextEditKeys
+  void fakeKeyDown(KeyID id, KeyModifierMask mask, KeyButton button, const std::string &lang) override;
+  bool fakeKeyRepeat(KeyID id, KeyModifierMask mask, std::int32_t count, KeyButton button, const std::string &lang)
+      override;
+  bool fakeKeyUp(KeyButton button) override;
+
 protected:
   // KeyState overrides
   void getKeyMap(KeyMap &keyMap) override;
@@ -46,6 +56,17 @@ protected:
 private:
   std::uint32_t convertModMask(xkb_mod_mask_t xkbModMaskIn, bool mapMod2ToNumLock = false) const;
   void assignGeneratedModifiers(std::uint32_t keycode, KeyMap::KeyItem &item);
+
+  // fork: text editing keys
+  const TextEditKeys::Sequence *textEditSequence(KeyID id, KeyModifierMask mask);
+  void sendTextEdit(const TextEditKeys::Sequence &seq, KeyModifierMask mask);
+  std::uint32_t evdevCodeForKeysym(std::uint32_t keysym) const;
+  bool focusIsTerminal();
+  TextEditKeys m_textEditKeys;
+  std::string m_textEditPath;
+  long long m_textEditStamp = -1;
+  std::set<KeyButton> m_textEditButtons;
+  bool m_textEditFocusWarned = false;
 
   EiComputer *m_computer = nullptr;
 
