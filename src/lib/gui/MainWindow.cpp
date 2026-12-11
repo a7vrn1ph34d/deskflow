@@ -50,6 +50,9 @@
 #include <QRegularExpressionValidator>
 #include <QScreen>
 #include <QScrollBar>
+#include <QStackedWidget>
+#include <QTabBar>
+#include <QVBoxLayout>
 
 #include <memory>
 
@@ -88,6 +91,7 @@ MainWindow::MainWindow()
   setWindowIcon(QIcon::fromTheme(kRevFqdnName));
 
   addDockWidget(Qt::BottomDockWidgetArea, m_logDock);
+  setupSections();
 
   // Setup Actions
   m_actionAbout->setMenuRole(QAction::AboutRole);
@@ -264,7 +268,10 @@ void MainWindow::connectSlots()
 
   connect(m_actionQuit, &QAction::triggered, this, &MainWindow::close);
   connect(m_actionTrayQuit, &QAction::triggered, this, &MainWindow::close);
-  connect(m_actionRestore, &QAction::triggered, this, &MainWindow::showAndActivate);
+  connect(m_actionRestore, &QAction::triggered, this, [this] {
+    showSection(0); // fork: "Open Deskflow" shows the status
+    showAndActivate();
+  });
   connect(m_actionSettings, &QAction::triggered, this, &MainWindow::openSettings);
   connect(m_actionStartCore, &QAction::triggered, this, &MainWindow::startCore);
   connect(m_actionRestartCore, &QAction::triggered, this, &MainWindow::resetCore);
@@ -320,6 +327,9 @@ void MainWindow::toggleLogVisible(bool visible)
 {
   // When the main window is hidden e.g. close to tray / minimized), this also triggers the log visibility toggle,
   // but we don't want to hide the log in this case since we would need to un-hide it when the window is shown again.
+  if (m_switchingSection || m_section != 0) {
+    return; // fork: the settings sections hide the log without changing the setting
+  }
   if (!isVisible() || isMinimized()) {
     qDebug() << "not toggling log, window not visible";
     return;
@@ -471,8 +481,20 @@ void MainWindow::openGetNewVersionUrl() const
 
 void MainWindow::openSettings()
 {
-  auto dialog = SettingsDialog(this, m_serverConfig);
-  connect(&dialog, &SettingsDialog::importMaccyRequested, this, [this](const QString &path) {
+  // fork: the settings are sections of this window (General first), never a second window
+  if (!isVisible())
+    restoreWindow(); // where the window was, before the settings page sizes it
+  if (m_section == 0)
+    showSection(1);
+  m_settingsPage->reloadIfUnmodified();
+  showAndActivate();
+}
+
+void MainWindow::setupSections()
+{
+  m_settingsPage = new SettingsDialog(this, m_serverConfig);
+  m_settingsPage->embed();
+  connect(m_settingsPage, &SettingsDialog::importMaccyRequested, this, [this](const QString &path) {
     const auto arg = QString::fromLatin1(
         path.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)
     );
@@ -480,18 +502,97 @@ void MainWindow::openSettings()
       QMessageBox::information(this, kAppName, tr("Start %1 first: the history is kept by its core.").arg(kAppName));
     }
   });
-
-  connect(&dialog, &SettingsDialog::requestRemoveAllSettings, this, &MainWindow::clearSettings, Qt::UniqueConnection);
-  if (dialog.exec() == QDialog::Accepted) {
+  connect(m_settingsPage, &SettingsDialog::requestRemoveAllSettings, this, &MainWindow::clearSettings);
+  connect(m_settingsPage, &QDialog::accepted, this, [this] {
     Settings::save();
-    disconnect(&dialog, &SettingsDialog::requestRemoveAllSettings, nullptr, nullptr);
-
     applyConfig();
-
     if (m_coreProcess.isStarted()) {
       m_coreProcess.restart();
     }
+  });
+
+  m_sectionBar = new QTabBar(this);
+  m_sectionBar->setDrawBase(false);
+  m_sectionBar->setExpanding(false);
+  m_sectionBar->addTab(QString());
+  for (int i = 0; i < m_settingsPage->sectionCount(); ++i)
+    m_sectionBar->addTab(QString());
+  updateSectionTitles();
+
+  m_sectionPages = new QStackedWidget(this);
+  auto *status = takeCentralWidget();
+  m_sectionPages->addWidget(status);
+  m_sectionPages->addWidget(m_settingsPage);
+  m_settingsPage->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+
+  auto *container = new QWidget(this);
+  auto *layout = new QVBoxLayout(container);
+  layout->setContentsMargins(0, 6, 0, 0);
+  layout->setSpacing(6);
+  layout->addWidget(m_sectionBar, 0, Qt::AlignHCenter);
+  layout->addWidget(m_sectionPages);
+  setCentralWidget(container);
+
+  connect(m_sectionBar, &QTabBar::currentChanged, this, &MainWindow::showSection);
+}
+
+void MainWindow::updateSectionTitles()
+{
+  if (m_sectionBar == nullptr)
+    return;
+  m_sectionBar->setTabText(0, tr("&Status"));
+  for (int i = 0; i < m_settingsPage->sectionCount(); ++i)
+    m_sectionBar->setTabText(i + 1, m_settingsPage->sectionTitle(i));
+}
+
+void MainWindow::showSection(int index)
+{
+  if (index == m_section) {
+    if (index > 0)
+      m_settingsPage->showSection(index - 1);
+    return;
   }
+  m_switchingSection = true;
+  auto *status = m_sectionPages->widget(0);
+  const auto unlock = [this] {
+    setMinimumSize(0, 0);
+    setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+  };
+
+  if (index == 0) {
+    // back to the status: its own size, and the log as it was
+    m_settingsPage->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    status->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    m_sectionPages->setCurrentIndex(0);
+    unlock();
+    const bool logExpanded = Settings::value(Settings::Gui::LogExpanded).toBool();
+    if (logExpanded)
+      m_logDock->show();
+    resize(m_statusSize);
+    if (!logExpanded)
+      setFixedSize(m_statusSize);
+  } else {
+    if (m_section == 0) {
+      m_statusSize = size();
+      m_logDock->hide(); // the log belongs to the status; LogExpanded is left as it is
+    }
+    m_settingsPage->showSection(index - 1);
+    status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    m_settingsPage->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    m_sectionPages->setCurrentIndex(1);
+    m_settingsPage->reloadIfUnmodified();
+    unlock();
+    centralWidget()->layout()->activate();
+    const auto hint = sizeHint();
+    resize(qMax(m_statusSize.width(), hint.width()), hint.height());
+  }
+
+  m_section = index;
+  {
+    const QSignalBlocker block(m_sectionBar);
+    m_sectionBar->setCurrentIndex(index);
+  }
+  m_switchingSection = false;
 }
 
 void MainWindow::resetCore()
@@ -909,6 +1010,7 @@ bool MainWindow::maybeHideToTray()
     messages::showCloseReminder(this);
     Settings::setValue(Settings::Gui::CloseReminder, false);
   }
+  showSection(0); // fork: save the status window's size, not a settings page's
   Settings::setValue(Settings::Gui::WindowGeometry, geometry());
   qDebug() << "hiding to tray";
   hide();
@@ -923,6 +1025,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
   }
 
   if (m_saveOnExit) {
+    showSection(0); // fork: save the status window's size, not a settings page's
     Settings::setValue(Settings::Gui::WindowGeometry, geometry());
     Settings::setValue(Settings::Gui::AutoStartCore, m_coreProcess.isStarted());
   }
@@ -1020,6 +1123,7 @@ void MainWindow::updateFingerprintButton()
 
 void MainWindow::hide()
 {
+  showSection(0); // fork: the window always comes back at the status
 #ifdef Q_OS_MACOS
   // fork: order the window out first. Hiding only the app left it "visible",
   // so anything that activated Deskflow again (the clipboard history popup)
@@ -1047,6 +1151,7 @@ void MainWindow::changeEvent(QEvent *e)
     updateStatus();
     serverClientsChanged({});
     updateText();
+    updateSectionTitles();
   }
 }
 
@@ -1141,7 +1246,7 @@ void MainWindow::showAndActivate()
   activateWindow();
   m_actionRestore->setVisible(false);
   m_actionMinimize->setVisible(true);
-  if (!wasVisible)
+  if (!wasVisible && m_section == 0) // fork: openSettings placed the window already
     restoreWindow();
 }
 
@@ -1370,10 +1475,7 @@ void MainWindow::setupClipboardHistory()
     send(QStringLiteral("clipClear"), includePinned ? QStringLiteral("1") : QStringLiteral("0"));
   });
   connect(m_clipPopup, &ClipboardPopup::pasteKeyRequested, this, [send] { send(QStringLiteral("clipPasteKey"), {}); });
-  connect(m_clipPopup, &ClipboardPopup::openSettings, this, [this] {
-    showAndActivate();
-    openSettings();
-  });
+  connect(m_clipPopup, &ClipboardPopup::openSettings, this, &MainWindow::openSettings);
   connect(&m_coreProcess, &CoreProcess::clipboardMessage, this, &MainWindow::handleClipboardMessage);
 
   m_clipMenu = new QMenu(tr("Clipboard history"), this);

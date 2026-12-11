@@ -22,6 +22,7 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QMessageBox>
+#include <QTabBar>
 
 using namespace deskflow::gui;
 
@@ -258,7 +259,56 @@ void SettingsDialog::accept()
     mode = Settings::ProcessMode::Desktop;
   Settings::setValue(Settings::Core::ProcessMode, mode);
 
+  if (m_embedded) {
+    // fork: a page of the main window stays where it is
+    setButtonBoxEnabledButtons();
+    Q_EMIT accepted();
+    return;
+  }
   QDialog::accept();
+}
+
+void SettingsDialog::reject()
+{
+  if (m_embedded) {
+    // fork: Cancel (or Esc) on the main window's settings page reverts the page
+    loadFromConfig();
+    setButtonBoxEnabledButtons();
+    return;
+  }
+  QDialog::reject();
+}
+
+void SettingsDialog::embed()
+{
+  m_embedded = true;
+  setWindowFlags(Qt::Widget);
+  setMinimumHeight(0);
+  setMaximumHeight(QWIDGETSIZE_MAX);
+  ui->tabWidget->tabBar()->hide();
+  ui->tabWidget->setDocumentMode(true);
+}
+
+int SettingsDialog::sectionCount() const
+{
+  return ui->tabWidget->count();
+}
+
+QString SettingsDialog::sectionTitle(int index) const
+{
+  return ui->tabWidget->tabText(index);
+}
+
+void SettingsDialog::showSection(int index)
+{
+  ui->tabWidget->setCurrentIndex(index);
+}
+
+void SettingsDialog::reloadIfUnmodified()
+{
+  if (!isModified())
+    loadFromConfig();
+  setButtonBoxEnabledButtons();
 }
 
 void SettingsDialog::loadFromConfig()

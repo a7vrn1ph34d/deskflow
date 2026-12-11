@@ -32,6 +32,9 @@ class QLocalServer;
 class DeskflowApplication;
 class LogDock;
 class StatusBar;
+class SettingsDialog;
+class QStackedWidget;
+class QTabBar;
 
 namespace Ui {
 class MainWindow;
@@ -144,6 +147,10 @@ private:
   void showFirstConnectedMessage();
   void updateStatus();
   void showAndActivate();
+  // fork: one window, a tab per section: 0 is the status (the upstream main window), then the settings
+  void setupSections();
+  void showSection(int index);
+  void updateSectionTitles();
   void showHostNameEditor();
   void setHostName();
   void daemonIpcClientConnectionFailed();
@@ -201,6 +208,12 @@ private:
 
   LogDock *m_logDock;
   StatusBar *m_statusBar = nullptr;
+  QTabBar *m_sectionBar = nullptr;
+  QStackedWidget *m_sectionPages = nullptr;
+  SettingsDialog *m_settingsPage = nullptr;
+  int m_section = 0;
+  bool m_switchingSection = false;
+  QSize m_statusSize;
 
   // Window Menu
   QMenu *m_menuFile = nullptr;

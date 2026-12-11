@@ -29,6 +29,15 @@ public:
   SettingsDialog(QWidget *parent, const ServerConfig &serverConfig);
   ~SettingsDialog() override;
 
+  // fork: the settings live in the main window, one section per page
+  //! Turn the dialog into a page of the main window: no tab bar, Save keeps it open, Cancel reverts.
+  void embed();
+  int sectionCount() const;
+  QString sectionTitle(int index) const;
+  void showSection(int index);
+  //! Re-read the stored settings unless there are unsaved changes (they may have changed elsewhere).
+  void reloadIfUnmodified();
+
 Q_SIGNALS:
   void requestRemoveAllSettings();
   //! fork: import Maccy's clipboard history (the core does it)
@@ -44,6 +53,7 @@ private:
   void browseLogPath();
   void setLogToFile(bool logToFile);
   void accept() override;
+  void reject() override;
   bool isClientMode() const;
   void updateTlsControls();
   void updateTlsControlsEnabled();
@@ -89,6 +99,7 @@ private:
   void setButtonBoxEnabledButtons() const;
 
   bool m_interfaceSetOnLoad = false;
+  bool m_embedded = false;
   std::unique_ptr<Ui::SettingsDialog> ui;
   const ServerConfig &m_serverConfig;
   SettingsDialogButtonBox *m_buttonBox = nullptr;

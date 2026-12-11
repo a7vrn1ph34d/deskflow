@@ -17,3 +17,11 @@ create_test(
   SOURCE HistorySearchTests.cpp
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/src/lib/gui"
 )
+
+# fork: the settings are sections of the main window (off screen, in a temporary home)
+create_test(
+  NAME MainWindowSectionsTests
+  DEPENDS gui
+  SOURCE MainWindowSectionsTests.cpp
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/src/lib/gui"
+)
