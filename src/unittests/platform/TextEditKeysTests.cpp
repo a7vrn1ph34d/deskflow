@@ -58,6 +58,12 @@ void TextEditKeysTests::lookup_eitherCase_nonLetterNull()
   QVERIFY(keys.lookup('1') == nullptr);
   QVERIFY(keys.lookup(0xEF50) == nullptr); // a non-ASCII KeyID
   QVERIFY(TextEditKeys().empty());
+
+  // with Shift only single-key entries apply (Shift+Delete would cut)
+  QVERIFY(keys.parse("a = Home\nk = S-End Delete\n"));
+  QVERIFY(keys.lookup('a', true) != nullptr);
+  QVERIFY(keys.lookup('k', false) != nullptr);
+  QVERIFY(keys.lookup('k', true) == nullptr);
 }
 
 void TextEditKeysTests::isMacControlChord_onlySuperWithOptionalShift()

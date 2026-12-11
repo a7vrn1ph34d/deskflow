@@ -452,7 +452,7 @@ const TextEditKeys::Sequence *EiKeyState::textEditSequence(KeyID id, KeyModifier
     LOG_INFO("text edit keys: %zu entries from %s", m_textEditKeys.size(), m_textEditPath.c_str());
   }
 
-  const auto *seq = m_textEditKeys.lookup(id);
+  const auto *seq = m_textEditKeys.lookup(id, (mask & KeyModifierShift) != 0);
   if (!seq || focusIsTerminal())
     return nullptr;
   return seq;

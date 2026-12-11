@@ -85,12 +85,16 @@ bool TextEditKeys::parse(const std::string &text, std::vector<std::string> *erro
   return ok;
 }
 
-const TextEditKeys::Sequence *TextEditKeys::lookup(KeyID id) const
+const TextEditKeys::Sequence *TextEditKeys::lookup(KeyID id, bool shiftHeld) const
 {
   if (id > 0x7f || !std::isalpha(static_cast<int>(id)))
     return nullptr;
   const auto it = m_table.find(static_cast<char>(std::tolower(static_cast<int>(id))));
-  return it == m_table.end() ? nullptr : &it->second;
+  if (it == m_table.end())
+    return nullptr;
+  if (shiftHeld && it->second.size() != 1)
+    return nullptr;
+  return &it->second;
 }
 
 bool TextEditKeys::isMacControlChord(KeyModifierMask mask)

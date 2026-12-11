@@ -42,8 +42,10 @@ public:
   /// Parses table text. Bad lines are skipped and described in \p errors. Returns false if any.
   bool parse(const std::string &text, std::vector<std::string> *errors = nullptr);
 
-  /// The sequence for a letter key (either case), or nullptr.
-  const Sequence *lookup(KeyID id) const;
+  /// The sequence for a letter key (either case), or nullptr. With Shift held only single-key entries
+  /// apply (Shift+Control+A = Shift+Home extends the selection); a sequence like "S-End Delete" with
+  /// Shift would become Shift+Delete, which is Cut.
+  const Sequence *lookup(KeyID id, bool shiftHeld = false) const;
 
   bool empty() const
   {
