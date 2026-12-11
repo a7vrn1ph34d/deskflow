@@ -28,6 +28,7 @@
 #include "mt/Thread.h"
 #include "platform/OSXClipboard.h"
 #include "platform/OSXEventQueueBuffer.h"
+#include "platform/OSXKeyRemap.h"
 #include "platform/OSXKeyState.h"
 #include "platform/OSXMediaKeySupport.h"
 #include "platform/OSXPasteboardPeeker.h"
@@ -44,6 +45,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <dlfcn.h>
 #include <unistd.h>
 #include <AvailabilityMacros.h>
@@ -161,6 +163,8 @@ OSXComputer::OSXComputer(IEventQueue *events, bool isPrimary, bool enableLangSyn
       if (!AXIsProcessTrusted()) {
         throw std::runtime_error("assistive devices does not trust this process, allow it in system settings.");
       }
+      // fork: a previous run that ended while on a client may have left Caps Lock as F18
+      deskflow::setCapsLockAsF18(false);
     }
 
     // install display manager notification handler
@@ -952,9 +956,10 @@ void OSXComputer::disable()
     m_axTimer = nullptr;
   }
 
-  // fork: never leave macOS without its system shortcuts
+  // fork: never leave macOS without its system shortcuts, or with Caps Lock as F18
   if (m_isPrimary) {
     setGlobalHotKeysEnabled(true);
+    deskflow::setCapsLockAsF18(false);
   }
 
   m_isOnComputer = m_isPrimary;
@@ -973,6 +978,8 @@ void OSXComputer::enter()
 
     // fork: give macOS its system shortcuts back (see leave())
     setGlobalHotKeysEnabled(true);
+    // fork: Caps Lock is Caps Lock again (see leave())
+    deskflow::setCapsLockAsF18(false);
   } else {
     // reset buttons
     m_buttonState.reset();
@@ -1028,6 +1035,10 @@ void OSXComputer::leave()
     // belongs to our WindowServer connection, so it reverts if we exit or crash.
     setGlobalHotKeysEnabled(false);
     moveSessionTapToFront();
+
+    // fork: Caps Lock reaches the client as F18 (server/capsLockAsF18, see OSXKeyRemap)
+    if (Settings::value(Settings::Server::CapsLockAsF18).toBool())
+      deskflow::setCapsLockAsF18(true);
   }
 
   // now off computer
@@ -2611,6 +2622,17 @@ CGEventRef OSXComputer::handleCGSessionEvent(CGEventTapProxy, CGEventType type, 
   return nullptr;
 }
 
+namespace {
+// fork: Logi Options+ posts its button shortcuts from logioptionsplus_agent
+bool isOptionsPlus(int64_t pid)
+{
+  char name[2 * MAXCOMLEN + 1] = {};
+  if (pid <= 0 || proc_name(static_cast<int>(pid), name, sizeof(name)) <= 0)
+    return false;
+  return std::strncmp(name, "logioptionsplus", 15) == 0;
+}
+} // namespace
+
 void OSXComputer::onSyntheticKey(CGEventRef event)
 {
   // fork: a key posted by a program while the cursor is on the client. Its
@@ -2640,11 +2662,14 @@ void OSXComputer::onSyntheticKey(CGEventRef event)
     }
   }
 
-  // Command+Left/Right (Options+ back/forward) -> mouse buttons 4/5, which
-  // mean back/forward on Linux (Ctrl+Left/Right there moves by word)
+  // Command+Left/Right from Logi Options+ (its back/forward buttons) -> mouse
+  // buttons 4/5, which mean back/forward on Linux. From any other program
+  // (Keyboard Maestro, a test tool...) they stay keys: Command+Left/Right is
+  // line start/end in text.
   static const int64_t s_kVK_LeftArrow = 0x7B;
   static const int64_t s_kVK_RightArrow = 0x7C;
-  if (flags == kCGEventFlagMaskCommand && (keycode == s_kVK_LeftArrow || keycode == s_kVK_RightArrow)) {
+  if (flags == kCGEventFlagMaskCommand && (keycode == s_kVK_LeftArrow || keycode == s_kVK_RightArrow) &&
+      isOptionsPlus(CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID))) {
     onMouseButton(down, keycode == s_kVK_LeftArrow ? 4 : 5);
     return;
   }

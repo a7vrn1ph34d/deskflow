@@ -108,6 +108,8 @@ public:
   };
   struct Server
   {
+    // fork: Caps Lock sends F18 while the cursor is on a client (macOS server), see OSXKeyRemap
+    inline static const auto CapsLockAsF18 = QStringLiteral("server/capsLockAsF18");
     inline static const auto ClipboardSize = QStringLiteral("server/clipboardSize");
     inline static const auto DefaultLockToComputerState = QStringLiteral("server/defaultLockToComputerState");
     inline static const auto DisableLockToComputer = QStringLiteral("server/disableLockToComputer");
@@ -337,6 +339,7 @@ private:
     , Server::EnableSwitchDoubleTap
     , Server::ExternalConfig
     , Server::ExternalConfigFile
+    , Server::CapsLockAsF18
     , Server::GridHeight
     , Server::GridWidth
     , Server::Heartbeat

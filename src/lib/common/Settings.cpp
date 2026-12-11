@@ -369,6 +369,10 @@ QVariant Settings::defaultValue(const QString &key)
   if (key == Client::UhidKeyboard)
     return false;
 
+  // fork: off by default (see OSXKeyRemap)
+  if (key == Server::CapsLockAsF18)
+    return false;
+
   if (key == Server::Protocol)
     return networkProtocolToOption(NetworkProtocol::Barrier);
 
