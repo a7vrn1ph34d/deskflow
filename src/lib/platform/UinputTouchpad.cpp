@@ -29,8 +29,9 @@ static const int32_t s_unitsPerMm = 100;
 static const int s_padScale = 3;
 
 // /dev/uinput fds opened by openBeforeDroppingPrivileges (or -1): one for the
-// virtual touchpad, one for the activity device (UinputActivity)
-static int s_preopenedFds[2] = {-1, -1};
+// virtual touchpad, one for the activity device (UinputActivity), one for the
+// lock screen pointer (UinputPointer)
+static int s_preopenedFds[3] = {-1, -1, -1};
 static int s_preopenErrno = 0;
 
 int takeUinputFd()

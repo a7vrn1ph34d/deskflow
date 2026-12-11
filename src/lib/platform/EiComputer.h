@@ -9,6 +9,7 @@
 
 #include "platform/GnomeMagnifier.h"
 #include "platform/UinputActivity.h"
+#include "platform/UinputPointer.h"
 #include "platform/UinputTouchpad.h"
 #include "deskflow/IComputer.h"
 #include "deskflow/PlatformComputer.h"
@@ -173,6 +174,8 @@ private:
   mutable std::unique_ptr<deskflow::UinputTouchpad> m_touchpad;
   // fork: relayed input counts as user activity in GNOME (secondary only)
   std::unique_ptr<deskflow::UinputActivity> m_activity;
+  // fork: pointer for when there is no libei pointer (lock screen, secondary only)
+  mutable std::unique_ptr<deskflow::UinputPointer> m_lockPointer;
   ei_device *m_eiKeyboard = nullptr;
   ei_device *m_eiAbs = nullptr;
 

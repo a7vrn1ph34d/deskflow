@@ -180,6 +180,8 @@ elseif(UNIX)
       RtkitPriority.h
       UinputActivity.cpp
       UinputActivity.h
+      UinputPointer.cpp
+      UinputPointer.h
     )
     # The Portal sources also require EI.
     if(LIBPORTAL_FOUND)
