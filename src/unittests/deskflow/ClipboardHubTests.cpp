@@ -155,4 +155,24 @@ void ClipboardHubTests::recorderSeesAcceptedItems()
   QVERIFY(recorded[1].second == &peerA);
 }
 
+void ClipboardHubTests::localTransientItemStaysHere()
+{
+  ClipboardHub hub("test");
+  int recorded = 0;
+  hub.setRecorder([&](const ClipboardItemPtr &, ClipboardHub::PeerId) { ++recorded; });
+  Sink a;
+  hub.addPeer(&peerA, a.send());
+
+  hub.onLocalItem(text("original"));
+  const auto original = hub.current();
+  hub.onLocalItem(text("dictated", ClipboardItem::kTransient));
+  QCOMPARE(a.items.size(), size_t{1});
+  QCOMPARE(recorded, 1);
+  QCOMPARE(hub.current(), original);
+
+  // the original put back afterwards is not sent again
+  hub.onLocalItem(text("original"));
+  QCOMPARE(a.items.size(), size_t{1});
+}
+
 QTEST_MAIN(ClipboardHubTests)

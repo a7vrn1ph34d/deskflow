@@ -95,6 +95,8 @@ public:
   static constexpr const char *kOtherImageMimes[] = {"image/bmp", "image/tiff", "image/webp"};
   //! KDE / KeePassXC convention: the value "secret" marks a password
   static constexpr const char *kPasswordHintMime = "x-kde-passwordManagerHint";
+  //! nspasteboard.org convention, also used on Linux (Handy's paste): don't share or record
+  static constexpr const char *kTransientMime = "org.nspasteboard.TransientType";
 
   // fork: overall deadlines for one pipe transfer (not per chunk)
   static constexpr int kReadTimeoutMs = 2000;

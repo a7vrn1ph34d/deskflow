@@ -48,7 +48,7 @@ class ClipboardItem
 public:
   enum Flags : uint32_t
   {
-    kTransient = 1u << 0, //!< org.nspasteboard.TransientType etc.: sync, but keep out of history
+    kTransient = 1u << 0, //!< org.nspasteboard.TransientType etc.: stays on this computer, keep out of history
     kConcealed = 1u << 1, //!< passwords (ConcealedType, x-kde-passwordManagerHint=secret): same
     kPaste = 1u << 2,     //!< sent right before a forwarded paste key (Handy)
   };

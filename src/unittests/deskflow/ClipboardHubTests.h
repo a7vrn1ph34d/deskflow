@@ -19,6 +19,7 @@ private Q_SLOTS:
   void oversizedItemKeepsText();
   void newPeerGetsCurrentItem();
   void pasteItemIsUrgent();
+  void localTransientItemStaysHere();
   void recorderSeesAcceptedItems();
 
 private:

@@ -324,6 +324,8 @@ ClipboardItemPtr PortalClipboard::readSelectionItem(SelectionChannel &channel, c
     if (readSelectionBytes(channel, kPasswordHintMime, 64).trimmed() == "secret")
       flags |= ClipboardItem::kConcealed;
   }
+  if (g_strv_contains(mimeTypes, kTransientMime))
+    flags |= ClipboardItem::kTransient;
 
   std::vector<std::pair<std::string_view, std::string>> reads;
   const auto have = [&reads](std::string_view mime) {

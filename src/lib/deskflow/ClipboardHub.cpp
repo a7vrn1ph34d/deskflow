@@ -43,6 +43,15 @@ void ClipboardHub::accept(PeerId from, ClipboardItemPtr item)
   if (!item)
     return;
 
+  // fork: a transient copy (org.nspasteboard.TransientType: Handy's dictation
+  // paste, a password manager's autotype) is only for this computer: not
+  // shared, not recorded, and not the current item, so the original that is
+  // put back right after it counts as unchanged
+  if (from == nullptr && (item->flags() & ClipboardItem::kTransient)) {
+    LOG_INFO("diag: clipboard (%s) from this computer is transient, not shared: %s", m_name.c_str(), item->describe().c_str());
+    return;
+  }
+
   const char *source = from == nullptr ? "this computer" : "a peer";
   if (m_current && m_current->hash() == item->hash()) {
     // a repeat, or our own write coming back from the system clipboard
