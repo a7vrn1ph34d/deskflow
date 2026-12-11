@@ -34,13 +34,6 @@ elseif(UNIX)
       WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/src/lib/platform"
     )
     create_test(
-      NAME TextEditKeysTests
-      DEPENDS platform
-      LIBS base arch
-      SOURCE TextEditKeysTests.cpp
-      WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/src/lib/platform"
-    )
-    create_test(
       NAME UhidKeyboardTests
       DEPENDS platform
       LIBS base arch

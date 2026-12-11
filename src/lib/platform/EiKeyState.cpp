@@ -13,13 +13,8 @@
 #include "deskflow/AppUtil.h"
 #include "platform/XDGKeyUtil.h"
 
-#include <algorithm>
 #include <cstddef>
-#include <cstdlib>
-#include <fstream>
 #include <memory>
-#include <sstream>
-#include <sys/stat.h>
 #include <unistd.h>
 
 namespace deskflow {
@@ -321,12 +316,7 @@ void EiKeyState::fakeKey(const Keystroke &keystroke)
       "fake key: %03x (%08x) %s", keystroke.m_data.m_button.m_button, keystroke.m_data.m_button.m_client,
       keystroke.m_data.m_button.m_press ? "down" : "up"
   );
-  const auto button = keystroke.m_data.m_button.m_button;
-  const bool press = keystroke.m_data.m_button.m_press;
-  // fork: text edit keys already released this Mac modifier; its real release is dropped
-  if (m_textEditSuppressed.erase(button) && !press)
-    return;
-  m_computer->fakeKey(button, press);
+  m_computer->fakeKey(keystroke.m_data.m_button.m_button, keystroke.m_data.m_button.m_press);
 }
 
 KeyID EiKeyState::mapKeyFromKeyval(uint32_t keyval) const
@@ -390,191 +380,11 @@ void EiKeyState::clearStaleModifiers()
   m_xkbState = xkb_state_new(m_xkbKeymap);
   xkb_state_update_mask(m_xkbState, 0, 0, lockedMods, 0, 0, lockedLayout);
 }
-// ---------------------------------------------------------------------------
-// fork: macOS text editing keys on Linux (2026-12-11).
-//
-// The server sends Mac Control as Super (modifierCtrl=super; this machine's xkb option
-// homelab:mac_ctrl turns it into Super+Ctrl), Mac Command as Control and Mac Option as Alt.
-// Programs need plain keys ("Home" for line start, "Ctrl+Left" for word left), so the held Mac
-// modifier has to be released first. The compositor counts presses per key across all devices, so
-// only the device that pressed it (this one) can release it. Order, so no program sees a lone
-// modifier tap (Firefox and VS Code open the menu bar on a lone Alt): press the output modifiers,
-// release the Mac modifier, send the key, release the output modifiers. The Mac modifier then stays
-// released ("suppressed") until the user lets go of it (that release is dropped) or presses a key
-// that is not translated (the modifier is pressed again first, so Command+Left then Command+C still
-// copies). In terminals nothing is translated (like macOS, the shell handles Control+A itself); the
-// GNOME extension homelab-keys writes the focus kind to $XDG_RUNTIME_DIR/homelab-keys/focus
-// ("terminal" or "other") on every focus change.
-//
-// Table: $DESKFLOW_TEXT_EDIT_KEYS or /etc/homelab-intel-mbp/text-keys.conf (absent = feature off),
-// reloaded when its modification time changes.
-
-namespace {
-std::string textEditTablePath()
-{
-  if (const char *env = std::getenv("DESKFLOW_TEXT_EDIT_KEYS"); env && *env)
-    return env;
-  return "/etc/homelab-intel-mbp/text-keys.conf";
-}
-
-std::string focusFilePath()
-{
-  const char *runtime = std::getenv("XDG_RUNTIME_DIR");
-  if (!runtime || !*runtime)
-    return {};
-  return std::string(runtime) + "/homelab-keys/focus";
-}
-
-long long fileStamp(const std::string &path)
-{
-  struct stat st{};
-  if (stat(path.c_str(), &st) != 0)
-    return -1;
-  return static_cast<long long>(st.st_mtim.tv_sec) * 1000000000LL + st.st_mtim.tv_nsec;
-}
-} // namespace
-
-bool EiKeyState::focusIsTerminal()
-{
-  const auto path = focusFilePath();
-  std::ifstream in(path);
-  std::string kind;
-  if (!(in >> kind)) {
-    // no extension running: do not translate, a terminal could be in front
-    if (!m_textEditFocusWarned)
-      LOG_WARN("text edit keys: focus file %s missing, not translating", path.c_str());
-    m_textEditFocusWarned = true;
-    return true;
-  }
-  m_textEditFocusWarned = false;
-  return kind != "other";
-}
-
-const TextEditKeys::Sequence *EiKeyState::textEditSequence(KeyID id, KeyModifierMask mask)
-{
-  const auto chord = TextEditKeys::chordFor(mask);
-  if (chord == TextEditKeys::Chord::None)
-    return nullptr;
-
-  if (m_textEditPath.empty())
-    m_textEditPath = textEditTablePath();
-  if (const auto stamp = fileStamp(m_textEditPath); stamp != m_textEditStamp) {
-    m_textEditStamp = stamp;
-    std::ifstream in(m_textEditPath);
-    std::stringstream text;
-    text << in.rdbuf();
-    std::vector<std::string> errors;
-    m_textEditKeys.parse(stamp < 0 ? std::string() : text.str(), &errors);
-    for (const auto &e : errors)
-      LOG_WARN("text edit keys: %s: %s", m_textEditPath.c_str(), e.c_str());
-    LOG_INFO("text edit keys: %zu entries from %s", m_textEditKeys.size(), m_textEditPath.c_str());
-  }
-
-  const auto *seq = m_textEditKeys.lookup(chord, id, (mask & KeyModifierShift) != 0);
-  if (!seq || focusIsTerminal())
-    return nullptr;
-  return seq;
-}
-
-std::uint32_t EiKeyState::evdevCodeForKeysym(std::uint32_t keysym) const
-{
-  const auto min = xkb_keymap_min_keycode(m_xkbKeymap);
-  const auto max = xkb_keymap_max_keycode(m_xkbKeymap);
-  for (auto keycode = min; keycode <= max; keycode++) {
-    const xkb_keysym_t *syms;
-    if (xkb_keymap_key_get_syms_by_level(m_xkbKeymap, keycode, 0, 0, &syms) > 0 && syms[0] == keysym)
-      return keycode - 8;
-  }
-  return 0;
-}
-
-std::vector<std::uint32_t> EiKeyState::heldKeysProducing(std::initializer_list<std::uint32_t> keysyms) const
-{
-  std::vector<std::uint32_t> held;
-  const auto min = xkb_keymap_min_keycode(m_xkbKeymap);
-  const auto max = xkb_keymap_max_keycode(m_xkbKeymap);
-  for (auto keycode = min; keycode <= max; keycode++) {
-    const xkb_keysym_t *syms;
-    if (xkb_keymap_key_get_syms_by_level(m_xkbKeymap, keycode, 0, 0, &syms) <= 0)
-      continue;
-    for (const auto sym : keysyms) {
-      if (syms[0] == sym && isKeyDown(static_cast<KeyButton>(keycode - 8))) {
-        held.push_back(keycode - 8);
-        break;
-      }
-    }
-  }
-  return held;
-}
-
-void EiKeyState::sendTextEdit(const TextEditKeys::Sequence &seq, KeyModifierMask mask)
-{
-  // the Mac modifier keys we hold, as this machine's keymap names them
-  std::vector<std::uint32_t> source;
-  switch (TextEditKeys::chordFor(mask)) {
-  case TextEditKeys::Chord::Control:
-    source = heldKeysProducing({XKB_KEY_Super_L, XKB_KEY_Super_R});
-    break;
-  case TextEditKeys::Chord::Command:
-    source = heldKeysProducing({XKB_KEY_Control_L, XKB_KEY_Control_R});
-    break;
-  case TextEditKeys::Chord::Option:
-    source = heldKeysProducing({XKB_KEY_Alt_L, XKB_KEY_Alt_R, XKB_KEY_Meta_L, XKB_KEY_Meta_R});
-    break;
-  case TextEditKeys::Chord::None:
-    return;
-  }
-  const auto shiftCode = evdevCodeForKeysym(XKB_KEY_Shift_L);
-  const auto controlCode = evdevCodeForKeysym(XKB_KEY_Control_L);
-  const bool shiftHeld = (mask & KeyModifierShift) != 0;
-  auto isSource = [&](std::uint32_t code) { return std::find(source.begin(), source.end(), code) != source.end(); };
-
-  bool first = true;
-  for (const auto &step : seq) {
-    const auto code = evdevCodeForKeysym(step.keysym);
-    if (!code) {
-      LOG_WARN("text edit keys: no key produces keysym 0x%04x", step.keysym);
-      continue;
-    }
-    // output modifiers; a Command chord that outputs Control just keeps holding it
-    std::vector<std::uint32_t> add;
-    if (step.shift && !shiftHeld && shiftCode)
-      add.push_back(shiftCode);
-    bool keepControl = false;
-    if (step.control && controlCode) {
-      if (isSource(controlCode) && !m_textEditSuppressed.count(controlCode))
-        keepControl = true;
-      else
-        add.push_back(controlCode);
-    }
-    for (const auto mod : add)
-      m_computer->fakeKey(mod, true);
-    if (first) {
-      for (const auto src : source) {
-        if (m_textEditSuppressed.count(src) || (keepControl && src == controlCode))
-          continue;
-        m_computer->fakeKey(src, false);
-        m_textEditSuppressed.insert(src);
-      }
-      first = false;
-    }
-    m_computer->fakeKey(code, true);
-    m_computer->fakeKey(code, false);
-    for (auto it = add.rbegin(); it != add.rend(); ++it)
-      m_computer->fakeKey(*it, false);
-  }
-}
-
-void EiKeyState::restoreSuppressedModifiers()
-{
-  for (const auto code : m_textEditSuppressed)
-    m_computer->fakeKey(code, true);
-  m_textEditSuppressed.clear();
-}
 
 // fork: with the virtual keyboard, the server's key (button = macOS virtual key code + 1) is pressed
-// by position there; the kernel repeats it and HID-BPF/xkb apply the Mac keyboard rules. Keys without
-// a HID usage (none on a US Mac keyboard) still go through libei below.
+// by position there; the kernel repeats it and HID-BPF/xkb apply the Mac keyboard rules (the same
+// rules as the machine's own keyboard). Keys without a HID usage (none on a US Mac keyboard) and
+// everything when the virtual keyboard is off go through libei as upstream.
 namespace {
 std::uint32_t macVirtualKey(KeyButton button)
 {
@@ -593,17 +403,6 @@ void EiKeyState::fakeKeyDown(KeyID id, KeyModifierMask mask, KeyButton button, c
 {
   if (m_uhid && m_uhid->press(macVirtualKey(button)))
     return;
-  if (const auto *seq = textEditSequence(id, mask)) {
-    LOG_DEBUG("text edit keys: key %04x (mask %04x) -> %zu keys", id, mask, seq->size());
-    m_textEditButtons.insert(button);
-    sendTextEdit(*seq, mask);
-    return;
-  }
-  // a key that is not translated gets the suppressed Mac modifier back first (modifier keys
-  // themselves do not: Command+Left, Shift, Command+Right stays a translated selection)
-  const bool isModifierKey = id >= kKeyShift_L && id <= kKeyHyper_R;
-  if (!isModifierKey && !m_textEditSuppressed.empty())
-    restoreSuppressedModifiers();
   KeyState::fakeKeyDown(id, mask, button, lang);
 }
 
@@ -613,13 +412,6 @@ bool EiKeyState::fakeKeyRepeat(
 {
   if (m_uhid && m_uhid->isDown(macVirtualKey(button)))
     return true; // the kernel repeats held keys
-  if (m_textEditButtons.count(button)) {
-    if (const auto *seq = textEditSequence(id, mask)) {
-      for (std::int32_t i = 0; i < count; i++)
-        sendTextEdit(*seq, mask);
-    }
-    return true;
-  }
   return KeyState::fakeKeyRepeat(id, mask, count, button, lang);
 }
 
@@ -627,8 +419,6 @@ bool EiKeyState::fakeKeyUp(KeyButton button)
 {
   if (m_uhid && m_uhid->isDown(macVirtualKey(button)))
     return m_uhid->release(macVirtualKey(button));
-  if (m_textEditButtons.erase(button))
-    return true;
   return KeyState::fakeKeyUp(button);
 }
 

@@ -103,6 +103,8 @@ elseif(APPLE)
     OSXEventQueueBuffer.h
     OSXKeyLayoutResource.cpp
     OSXKeyLayoutResource.h
+    OSXKeyRemap.cpp
+    OSXKeyRemap.h
     OSXKeyState.cpp
     OSXKeyState.h
     OSXMediaKeySupport.h
@@ -168,8 +170,6 @@ elseif(UNIX)
       EiEventQueueBuffer.h
       EiKeyState.cpp
       EiKeyState.h
-      TextEditKeys.cpp
-      TextEditKeys.h
       UhidKeyboard.cpp
       UhidKeyboard.h
       UinputTouchpad.cpp

@@ -9,16 +9,9 @@
 
 #include "deskflow/KeyState.h"
 #include "platform/EiComputer.h"
-#include "platform/TextEditKeys.h"
 #include "platform/UhidKeyboard.h"
 
 #include <memory>
-
-#include <cstdint>
-#include <initializer_list>
-#include <set>
-#include <string>
-#include <vector>
 
 #include <xkbcommon/xkbcommon.h>
 
@@ -48,7 +41,7 @@ public:
   void updateLockedModifiers(xkb_mod_mask_t lockedMods);
   void clearStaleModifiers() override;
 
-  // fork: macOS text editing keys (Control+A = line start...), see TextEditKeys
+  // fork: keys by physical position on the virtual Apple keyboard (client/uhidKeyboard), see UhidKeyboard
   void fakeKeyDown(KeyID id, KeyModifierMask mask, KeyButton button, const std::string &lang) override;
   bool fakeKeyRepeat(KeyID id, KeyModifierMask mask, std::int32_t count, KeyButton button, const std::string &lang)
       override;
@@ -61,25 +54,9 @@ protected:
   void fakeKey(const Keystroke &keystroke) override;
 
 private:
+  std::unique_ptr<UhidKeyboard> m_uhid;
   std::uint32_t convertModMask(xkb_mod_mask_t xkbModMaskIn, bool mapMod2ToNumLock = false) const;
   void assignGeneratedModifiers(std::uint32_t keycode, KeyMap::KeyItem &item);
-
-  // fork: text editing keys
-  const TextEditKeys::Sequence *textEditSequence(KeyID id, KeyModifierMask mask);
-  void sendTextEdit(const TextEditKeys::Sequence &seq, KeyModifierMask mask);
-  std::uint32_t evdevCodeForKeysym(std::uint32_t keysym) const;
-  std::vector<std::uint32_t> heldKeysProducing(std::initializer_list<std::uint32_t> keysyms) const;
-  void restoreSuppressedModifiers();
-  bool focusIsTerminal();
-  TextEditKeys m_textEditKeys;
-  std::string m_textEditPath;
-  long long m_textEditStamp = -1;
-  std::set<KeyButton> m_textEditButtons;
-  bool m_textEditFocusWarned = false;
-
-  // fork: keys by physical position on a virtual Apple keyboard (client/uhidKeyboard), see UhidKeyboard
-  std::unique_ptr<UhidKeyboard> m_uhid;
-  std::set<std::uint32_t> m_textEditSuppressed; // Mac modifiers released by a translation, still held on the Mac
 
   EiComputer *m_computer = nullptr;
 
