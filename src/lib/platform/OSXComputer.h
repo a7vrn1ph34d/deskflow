@@ -151,8 +151,8 @@ private:
   // Added here to allow the carbon cursor hack to be called.
   void showCursor();
   void hideCursor();
-  void rehideCursor(bool shown, bool escaped);
-  bool cursorEscaped(CGEventRef event) const;
+  void diagCursorOffComputer();
+  void diagCursorOnEnter();
 
   // map deskflow mouse button to mac buttons
   ButtonID mapDeskflowButtonToMac(uint16_t) const;
@@ -330,9 +330,14 @@ private:
   std::vector<MouseButtonEventMapType> MouseButtonEventMap;
 
   bool m_cursorHidden;
-  int m_rehides = 0;                                     // fork: hides beyond the one in leave()
-  std::chrono::steady_clock::time_point m_lastRehide{}; // fork: rate limit for rehideCursor
-  CGPoint m_frozenPos{};                                 // fork: where leave() froze the cursor
+  // fork: cursor diagnostics while on a client (diagCursorOffComputer)
+  CGPoint m_frozenPos{};
+  std::chrono::steady_clock::time_point m_leaveTime{};
+  std::chrono::steady_clock::time_point m_diagBadSince{};
+  bool m_diagVisible = false;
+  bool m_diagFollows = false;
+  int m_diagBadMoves = 0;
+  void *m_diagObservers = nullptr; // NSArray of NSWorkspace observers
 
   // keyboard stuff
   OSXKeyState *m_keyState;

@@ -100,7 +100,7 @@ constexpr int64_t kGesturePhaseCancelled = 8;
 } // namespace
 void avoidSupression();
 void logCursorVisibility();
-bool logCursorShownOffComputer();
+std::string frontAppName();
 void avoidHesitatingCursor();
 
 //
@@ -165,6 +165,36 @@ OSXComputer::OSXComputer(IEventQueue *events, bool isPrimary, bool enableLangSyn
 
     // install display manager notification handler
     CGDisplayRegisterReconfigurationCallback(displayReconfigurationCallback, this);
+
+    // fork: cursor diagnostics - what else happens on this Mac while the pointer is
+    // on a client (an app coming to the front, a Space change, screens sleeping)
+    {
+      NSNotificationCenter *nc = [[NSWorkspace sharedWorkspace] notificationCenter];
+      NSMutableArray *observers = [[NSMutableArray alloc] init];
+      OSXComputer *computer = this;
+      auto watch = ^(NSNotificationName name, const char *what) {
+        id o = [nc addObserverForName:name
+                               object:nil
+                                queue:nil
+                           usingBlock:^(NSNotification *note) {
+                             if (computer->m_isOnComputer) {
+                               return;
+                             }
+                             NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+                             LOG_INFO(
+                                 "diag: while on a client: %s%s%s", what, app ? ": " : "",
+                                 app ? (app.localizedName ? app.localizedName.UTF8String : "?") : ""
+                             );
+                           }];
+        [observers addObject:o];
+      };
+      watch(NSWorkspaceDidActivateApplicationNotification, "app came to the front");
+      watch(NSWorkspaceActiveSpaceDidChangeNotification, "Space changed");
+      watch(NSWorkspaceScreensDidSleepNotification, "screens went to sleep");
+      watch(NSWorkspaceScreensDidWakeNotification, "screens woke");
+      watch(NSWorkspaceSessionDidResignActiveNotification, "user session switched away");
+      m_diagObservers = observers;
+    }
 
     // install fast user switching event handler
     EventTypeSpec switchEventTypes[2];
@@ -248,6 +278,15 @@ OSXComputer::~OSXComputer()
   RemoveEventHandler(m_switchEventHandlerRef);
 
   CGDisplayRemoveReconfigurationCallback(displayReconfigurationCallback, this);
+
+  if (m_diagObservers) { // fork: cursor diagnostics
+    NSMutableArray *observers = (NSMutableArray *)m_diagObservers;
+    for (id o in observers) {
+      [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:o];
+    }
+    [observers release];
+    m_diagObservers = nullptr;
+  }
 
   delete m_keyState;
   delete m_screensaver;
@@ -686,16 +725,10 @@ void OSXComputer::showCursor()
 
   CFRelease(propertyString);
 
-  // fork: undo every hide, including re-hides done while on a client (see
-  // rehideCursor); the hide count is per connection, so one show would leave
-  // the cursor hidden after a re-hide. Extra shows at count 0 do nothing.
-  for (int i = 0; i <= m_rehides; ++i) {
-    CGError error = CGDisplayShowCursor(m_displayID);
-    if (error != kCGErrorSuccess) {
-      LOG_ERR("failed to show cursor, error=%d", error);
-    }
+  CGError error = CGDisplayShowCursor(m_displayID);
+  if (error != kCGErrorSuccess) {
+    LOG_ERR("failed to show cursor, error=%d", error);
   }
-  m_rehides = 0;
 
   // appears to fix "mouse randomly not showing" bug
   CGAssociateMouseAndMouseCursorPosition(true);
@@ -728,40 +761,65 @@ void OSXComputer::hideCursor()
   m_cursorHidden = true;
 }
 
-// fork (2026-12-11): while the cursor is on a client this computer's cursor
-// sometimes shows again and follows the mouse (seen 11:25:24, Claude in front,
-// right after a quick leave-enter-leave): both screens show a moving pointer,
-// clicks go to the client. Hide and freeze it again; at most once per 100 ms so a
-// fighting app cannot make every mouse move call into the window server.
-bool OSXComputer::cursorEscaped(CGEventRef) const
+// fork (2026-12-11) diagnostics for "both screens show a moving pointer, clicks
+// go to the client" (seen 11:25:24, Claude in front, right after a quick
+// leave-enter-leave). While the cursor is on a client this computer's cursor
+// must stay hidden and frozen where leave() put it. Checked on every local mouse
+// move off this computer, nothing is changed (the cause is still unknown), and a
+// line is logged only when the state changes, with how long it lasted.
+void OSXComputer::diagCursorOffComputer()
 {
-  // the live position: a frozen cursor stays where leave() left it
   CGEventRef posEvent = CGEventCreate(nullptr);
   const CGPoint pos = CGEventGetLocation(posEvent);
   CFRelease(posEvent);
-  return std::abs(pos.x - m_frozenPos.x) > 2 || std::abs(pos.y - m_frozenPos.y) > 2;
-}
-
-void OSXComputer::rehideCursor(bool shown, bool escaped)
-{
+  const bool visible = CGCursorIsVisible();
+  const bool follows = std::abs(pos.x - m_frozenPos.x) > 2 || std::abs(pos.y - m_frozenPos.y) > 2;
   const auto now = std::chrono::steady_clock::now();
-  if (now - m_lastRehide < std::chrono::milliseconds(100)) {
+  const bool bad = visible || follows;
+  if (bad) {
+    ++m_diagBadMoves;
+  }
+  if (visible == m_diagVisible && follows == m_diagFollows) {
     return;
   }
-  m_lastRehide = now;
-  if (shown) {
-    CGDisplayHideCursor(m_displayID);
-    ++m_rehides;
-  }
-  if (escaped) {
-    CGAssociateMouseAndMouseCursorPosition(false);
-    CGWarpMouseCursorPosition(m_frozenPos);
-  }
-  NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+  const auto msSince = [now](std::chrono::steady_clock::time_point t) {
+    return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(now - t).count();
+  };
   LOG_INFO(
-      "diag: this computer's cursor %s%s%s again while on a client (front app %s)", shown ? "hidden" : "",
-      shown && escaped ? " and " : "", escaped ? "frozen" : "", front ? front.localizedName.UTF8String : "?"
+      "diag: cursor while on a client: visible %s->%s, follows the mouse %s->%s, at %.0f,%.0f (frozen at %.0f,%.0f), "
+      "%lld ms after leave, front app %s",
+      m_diagVisible ? "yes" : "no", visible ? "yes" : "no", m_diagFollows ? "yes" : "no", follows ? "yes" : "no", pos.x,
+      pos.y, m_frozenPos.x, m_frozenPos.y, msSince(m_leaveTime), frontAppName().c_str()
   );
+  if (!bad) {
+    LOG_INFO(
+        "diag: cursor was wrong for %lld ms over %d mouse moves", msSince(m_diagBadSince), m_diagBadMoves
+    );
+    m_diagBadMoves = 0;
+  } else if (!m_diagVisible && !m_diagFollows) {
+    m_diagBadSince = now;
+  }
+  m_diagVisible = visible;
+  m_diagFollows = follows;
+}
+
+void OSXComputer::diagCursorOnEnter()
+{
+  if (m_diagVisible || m_diagFollows) {
+    LOG_INFO(
+        "diag: cursor was still wrong (visible %s, follows the mouse %s) when the pointer came back, for %lld ms over %d "
+        "mouse moves",
+        m_diagVisible ? "yes" : "no", m_diagFollows ? "yes" : "no",
+        (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - m_diagBadSince
+        )
+            .count(),
+        m_diagBadMoves
+    );
+  }
+  m_diagVisible = false;
+  m_diagFollows = false;
+  m_diagBadMoves = 0;
 }
 
 void OSXComputer::enable()
@@ -908,6 +966,7 @@ void OSXComputer::enter()
   showCursor();
 
   if (m_isPrimary) {
+    diagCursorOnEnter();
     // re-couple the mouse to the cursor, undoing the capture from leave()
     CGAssociateMouseAndMouseCursorPosition(true);
     setZeroSuppressionInterval();
@@ -953,6 +1012,14 @@ void OSXComputer::leave()
       m_frozenPos = CGEventGetLocation(now);
       CFRelease(now);
     }
+    m_leaveTime = std::chrono::steady_clock::now();
+    m_diagVisible = false;
+    m_diagFollows = false;
+    m_diagBadMoves = 0;
+    LOG_INFO(
+        "diag: leave: cursor hidden (still visible: %s), frozen at %.0f,%.0f, front app %s",
+        CGCursorIsVisible() ? "yes" : "no", m_frozenPos.x, m_frozenPos.y, frontAppName().c_str()
+    );
 
     // fork: while on a client, macOS must not act on its own system shortcuts
     // (Control+arrows switch Spaces, Mission Control, Spotlight, ...): the
@@ -1746,6 +1813,9 @@ void OSXComputer::displayReconfigurationCallback(
                                      kCGDisplayDesktopShapeChangedFlag;
 
   LOG_VERBOSE("event: display was reconfigured: %x %x %x", flags, mask, flags & mask);
+  if (computer->m_isPrimary && !computer->m_isOnComputer) {
+    LOG_INFO("diag: display %u reconfigured while on a client, flags 0x%x", displayID, flags); // fork: cursor diag
+  }
 
   if (flags & mask) { /* Something actually did change */
     LOG_VERBOSE("event: computer changed shape; refreshing dimensions");
@@ -2423,11 +2493,7 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
     // the move below instead of returning (leaking) it to local apps.
     computer->onMouseMove(event);
     if (!computer->m_isOnComputer && computer->m_isPrimary) {
-      const bool shown = logCursorShownOffComputer();
-      const bool escaped = computer->cursorEscaped(event);
-      if (shown || escaped) {
-        computer->rehideCursor(shown, escaped);
-      }
+      computer->diagCursorOffComputer();
     }
     break;
   case kCGEventScrollWheel:
@@ -2780,20 +2846,14 @@ void avoidSupression()
 // can make it show again. Checked on every local mouse move while off this
 // computer (the event that would reveal it), logged only when it changes, with
 // the app in front.
-bool logCursorShownOffComputer()
+std::string frontAppName()
 {
-  static bool s_wasVisible = false;
-  const bool visible = CGCursorIsVisible();
-  if (visible == s_wasVisible) {
-    return visible;
-  }
-  s_wasVisible = visible;
   NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
-  LOG_INFO(
-      "diag: this computer's cursor %s while on a client (front app %s, pid %d)", visible ? "SHOWN" : "hidden again",
-      front ? front.localizedName.UTF8String : "?", front ? front.processIdentifier : 0
-  );
-  return visible;
+  if (!front) {
+    return "?";
+  }
+  return std::string(front.localizedName ? front.localizedName.UTF8String : "?") + " (pid " +
+         std::to_string(front.processIdentifier) + ")";
 }
 
 void logCursorVisibility()
