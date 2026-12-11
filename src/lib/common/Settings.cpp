@@ -372,9 +372,10 @@ QVariant Settings::defaultValue(const QString &key)
   if (key == Client::UhidKeyboard)
     return false;
 
-  // fork: GNOME's own remote desktop session when mutter offers it (see MutterRemoteDesktop)
+  // fork: auto = no session on GNOME when Deskflow's extension runs (GnomeShell), else GNOME's own
+  // remote desktop session (MutterRemoteDesktop), else the portal; or mutter / portal
   if (key == Client::RemoteDesktop)
-    return QStringLiteral("mutter");
+    return QStringLiteral("auto");
 
   // fork: off by default (see OSXKeyRemap)
   if (key == Server::CapsLockAsF18)

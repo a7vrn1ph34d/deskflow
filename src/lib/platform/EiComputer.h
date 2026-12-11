@@ -117,6 +117,8 @@ protected:
   std::string getSecureInputApp() const override;
 
   void updateShape();
+  //! fork: \p w and \p h are the right and bottom edges, as updateShape computes them
+  void applyShape(std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h);
   void addDevice(ei_device *device);
   void removeDevice(ei_device *device);
 

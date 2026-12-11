@@ -18,6 +18,9 @@
 #include "platform/EiClipboard.h"
 #include "platform/EiEventQueueBuffer.h"
 #include "platform/EiKeyState.h"
+#ifdef HAVE_GNOME_DESKTOP
+#include "platform/GnomeDesktop.h"
+#endif
 #include "platform/PortalInputCapture.h"
 #include "platform/MutterRemoteDesktop.h"
 #include "platform/PortalRemoteDesktop.h"
@@ -81,10 +84,27 @@ EiComputer::EiComputer(bool isPrimary, IEventQueue *events, bool usePortal)
       m_events->addHandler(EventTypes::EISessionClosed, getEventTarget(), [this](const auto &) {
         handlePortalSessionClosed();
       });
-      // fork: GNOME's own remote desktop session needs no permission dialog
-      // and no restore token; the portal stays for other desktops
-      if (Settings::value(Settings::Client::RemoteDesktop).toString() != QStringLiteral("portal") &&
-          MutterRemoteDesktop::isAvailable()) {
+      // fork: on GNOME no session at all when Xwayland is there (the
+      // keyboard, mouse and touchpad are kernel devices); else GNOME's own
+      // remote desktop session, which needs no permission dialog and no
+      // restore token; the portal stays for other desktops
+      const auto mode = Settings::value(Settings::Client::RemoteDesktop).toString();
+#ifdef HAVE_GNOME_DESKTOP
+      // the keyboard must be the uhid one too: keys it cannot send go through libei
+      if (mode == QStringLiteral("auto") && m_preferKernelPointer && kernelPointer(nullptr) &&
+          Settings::value(Settings::Client::UhidKeyboard).toBool() && GnomeDesktop::isUsable()) {
+        LOG_INFO(
+            "remote desktop: none (keyboard, mouse and touchpad are kernel devices, the clipboard goes through "
+            "Xwayland)"
+        );
+        m_events->addHandler(EventTypes::DesktopShapeChanged, getEventTarget(), [this](const auto &e) {
+          const auto *shape = static_cast<GnomeDesktop::Shape *>(e.getData());
+          applyShape(shape->x, shape->y, shape->w, shape->h);
+        });
+        m_remoteDesktop = new GnomeDesktop(this, m_events);
+      } else
+#endif
+          if (mode != QStringLiteral("portal") && MutterRemoteDesktop::isAvailable()) {
         LOG_INFO("remote desktop: using GNOME's own session (no portal, no permission dialog)");
         m_remoteDesktop = new MutterRemoteDesktop(this, m_events);
       } else {
@@ -113,6 +133,7 @@ EiComputer::~EiComputer()
 {
   m_events->adoptBuffer(nullptr);
   m_events->removeHandler(EventTypes::System, m_events->getSystemTarget());
+  m_events->removeHandler(EventTypes::DesktopShapeChanged, getEventTarget());
 
   cancelIdleEmulationTimer();
 
@@ -678,7 +699,11 @@ void EiComputer::updateShape()
     LOG_DEBUG("logical output size: unchanged (no region-reporting device present)");
     return;
   }
+  applyShape(newX, newY, newW, newH);
+}
 
+void EiComputer::applyShape(std::uint32_t newX, std::uint32_t newY, std::uint32_t newW, std::uint32_t newH)
+{
   LOG_DEBUG("logical output size: %dx%d@%d.%d", newW, newH, newX, newY);
 
   const bool changed = newX != m_x || newY != m_y || newW != m_w || newH != m_h;
