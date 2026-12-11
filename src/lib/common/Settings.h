@@ -45,6 +45,8 @@ public:
     inline static const auto TouchScrollScale = QStringLiteral("client/touchScrollScale");
     inline static const auto TouchSwipeScale = QStringLiteral("client/touchSwipeScale");
     inline static const auto TouchPinchScale = QStringLiteral("client/touchPinchScale");
+    // fork: keys from a macOS server on a virtual Apple keyboard (UhidKeyboard), by physical position
+    inline static const auto UhidKeyboard = QStringLiteral("client/uhidKeyboard");
     inline static const auto LanguageSync = QStringLiteral("client/languageSync");
     inline static const auto RemoteHost = QStringLiteral("client/remoteHost");
     inline static const auto XdpClipboardRetried = QStringLiteral("client/xdpClipboardRetried");
@@ -287,6 +289,7 @@ private:
     , Client::TouchScrollScale
     , Client::TouchSwipeScale
     , Client::TouchPinchScale
+    , Client::UhidKeyboard
     , Core::CoreMode
     , Core::Interface
     , Core::LastVersion

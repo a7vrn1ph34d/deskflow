@@ -18,6 +18,7 @@
 #include "deskflow/ipc/CoreIpcServer.h"
 
 #if defined(WINAPI_LIBEI)
+#include "platform/UhidKeyboard.h"
 #include "platform/UinputTouchpad.h"
 #endif
 
@@ -75,6 +76,7 @@ int main(int argc, char **argv)
 {
 #if defined(WINAPI_LIBEI)
   // fork: before anything else (see UinputTouchpad::openBeforeDroppingPrivileges)
+  deskflow::UhidKeyboard::preopen(); // also needs the setgid group
   deskflow::UinputTouchpad::openBeforeDroppingPrivileges();
 #endif
 #if defined(Q_OS_WIN)

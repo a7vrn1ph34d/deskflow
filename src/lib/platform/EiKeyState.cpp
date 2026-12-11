@@ -37,6 +37,12 @@ EiKeyState::EiKeyState(EiComputer *computer, IEventQueue *events)
   // Once we get the actual keymap from EIS, we swap it out so hopefully that's
   // enough.
   initDefaultKeymap();
+
+  if (Settings::value(Settings::Client::UhidKeyboard).toBool()) {
+    m_uhid = std::make_unique<UhidKeyboard>();
+    if (!m_uhid->isAvailable())
+      m_uhid.reset();
+  }
 }
 
 void EiKeyState::initDefaultKeymap()
@@ -566,8 +572,27 @@ void EiKeyState::restoreSuppressedModifiers()
   m_textEditSuppressed.clear();
 }
 
+// fork: with the virtual keyboard, the server's key (button = macOS virtual key code + 1) is pressed
+// by position there; the kernel repeats it and HID-BPF/xkb apply the Mac keyboard rules. Keys without
+// a HID usage (none on a US Mac keyboard) still go through libei below.
+namespace {
+std::uint32_t macVirtualKey(KeyButton button)
+{
+  return button == 0 ? 0xffff : static_cast<std::uint32_t>(button - 1);
+}
+} // namespace
+
+void EiKeyState::fakeAllKeysUp()
+{
+  if (m_uhid)
+    m_uhid->releaseAll();
+  KeyState::fakeAllKeysUp();
+}
+
 void EiKeyState::fakeKeyDown(KeyID id, KeyModifierMask mask, KeyButton button, const std::string &lang)
 {
+  if (m_uhid && m_uhid->press(macVirtualKey(button)))
+    return;
   if (const auto *seq = textEditSequence(id, mask)) {
     LOG_DEBUG("text edit keys: key %04x (mask %04x) -> %zu keys", id, mask, seq->size());
     m_textEditButtons.insert(button);
@@ -586,6 +611,8 @@ bool EiKeyState::fakeKeyRepeat(
     KeyID id, KeyModifierMask mask, std::int32_t count, KeyButton button, const std::string &lang
 )
 {
+  if (m_uhid && m_uhid->isDown(macVirtualKey(button)))
+    return true; // the kernel repeats held keys
   if (m_textEditButtons.count(button)) {
     if (const auto *seq = textEditSequence(id, mask)) {
       for (std::int32_t i = 0; i < count; i++)
@@ -598,6 +625,8 @@ bool EiKeyState::fakeKeyRepeat(
 
 bool EiKeyState::fakeKeyUp(KeyButton button)
 {
+  if (m_uhid && m_uhid->isDown(macVirtualKey(button)))
+    return m_uhid->release(macVirtualKey(button));
   if (m_textEditButtons.erase(button))
     return true;
   return KeyState::fakeKeyUp(button);

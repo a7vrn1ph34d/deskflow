@@ -10,6 +10,9 @@
 #include "deskflow/KeyState.h"
 #include "platform/EiComputer.h"
 #include "platform/TextEditKeys.h"
+#include "platform/UhidKeyboard.h"
+
+#include <memory>
 
 #include <cstdint>
 #include <initializer_list>
@@ -50,6 +53,7 @@ public:
   bool fakeKeyRepeat(KeyID id, KeyModifierMask mask, std::int32_t count, KeyButton button, const std::string &lang)
       override;
   bool fakeKeyUp(KeyButton button) override;
+  void fakeAllKeysUp() override;
 
 protected:
   // KeyState overrides
@@ -72,6 +76,9 @@ private:
   long long m_textEditStamp = -1;
   std::set<KeyButton> m_textEditButtons;
   bool m_textEditFocusWarned = false;
+
+  // fork: keys by physical position on a virtual Apple keyboard (client/uhidKeyboard), see UhidKeyboard
+  std::unique_ptr<UhidKeyboard> m_uhid;
   std::set<std::uint32_t> m_textEditSuppressed; // Mac modifiers released by a translation, still held on the Mac
 
   EiComputer *m_computer = nullptr;

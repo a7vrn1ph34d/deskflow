@@ -170,6 +170,8 @@ elseif(UNIX)
       EiKeyState.h
       TextEditKeys.cpp
       TextEditKeys.h
+      UhidKeyboard.cpp
+      UhidKeyboard.h
       UinputTouchpad.cpp
       UinputTouchpad.h
       GnomeMagnifier.cpp
