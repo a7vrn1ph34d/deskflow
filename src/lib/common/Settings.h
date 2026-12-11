@@ -47,6 +47,8 @@ public:
     inline static const auto TouchPinchScale = QStringLiteral("client/touchPinchScale");
     // fork: keys from a macOS server on a virtual Apple keyboard (UhidKeyboard), by physical position
     inline static const auto UhidKeyboard = QStringLiteral("client/uhidKeyboard");
+    // fork: "mutter" (GNOME's own remote desktop session, no dialog) or "portal" (xdg-desktop-portal)
+    inline static const auto RemoteDesktop = QStringLiteral("client/remoteDesktop");
     inline static const auto LanguageSync = QStringLiteral("client/languageSync");
     inline static const auto RemoteHost = QStringLiteral("client/remoteHost");
     inline static const auto XdpClipboardRetried = QStringLiteral("client/xdpClipboardRetried");
@@ -292,6 +294,7 @@ private:
     , Client::TouchSwipeScale
     , Client::TouchPinchScale
     , Client::UhidKeyboard
+    , Client::RemoteDesktop
     , Core::CoreMode
     , Core::Interface
     , Core::LastVersion

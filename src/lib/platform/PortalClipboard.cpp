@@ -175,12 +175,12 @@ static qint64 msSince(const std::chrono::steady_clock::time_point &start)
   return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 }
 
-QByteArray PortalClipboard::readSelectionBytes(XdpSession *session, const char *mime, qint64 maxBytes)
+QByteArray PortalClipboard::readSelectionBytes(SelectionChannel &channel, const char *mime, qint64 maxBytes)
 {
   const auto start = std::chrono::steady_clock::now();
-  const int fd = xdp_session_selection_read(session, mime);
+  const int fd = channel.read(mime);
   if (fd < 0) {
-    LOG_INFO("diag: portal SelectionRead %s failed (no fd, see libportal warning)", mime);
+    LOG_INFO("diag: SelectionRead %s failed (no fd)", mime);
     return {};
   }
   setNonBlocking(fd);
@@ -236,9 +236,9 @@ QByteArray PortalClipboard::readSelectionBytes(XdpSession *session, const char *
   return contents;
 }
 
-void PortalClipboard::claimOwnership(EiClipboard *cache, XdpSession *session)
+void PortalClipboard::claimOwnership(EiClipboard *cache, SelectionChannel &channel)
 {
-  if (!cache || !session)
+  if (!cache)
     return;
 
   using F = IClipboard::Format;
@@ -261,10 +261,10 @@ void PortalClipboard::claimOwnership(EiClipboard *cache, XdpSession *session)
   // libportal sends SetSelection without waiting for the reply; whether it took
   // effect shows up as SelectionOwnerChanged with session_is_owner=true.
   LOG_INFO("diag: portal SetSelection sent, mimes: %s", formatMimeTypes(mimeTypes.data()).constData());
-  xdp_session_set_selection(session, mimeTypes.data());
+  channel.set(mimeTypes.data());
 }
 
-void PortalClipboard::serveSelectionTransfer(EiClipboard *cache, XdpSession *session, const char *mime, uint32_t serial)
+void PortalClipboard::serveSelectionTransfer(EiClipboard *cache, SelectionChannel &channel, const char *mime, uint32_t serial)
 {
   const auto start = std::chrono::steady_clock::now();
   bool fdTaken = false;
@@ -272,10 +272,10 @@ void PortalClipboard::serveSelectionTransfer(EiClipboard *cache, XdpSession *ses
     if (!ok && !fdTaken) {
       // mutter ignores SelectionWriteDone(false) on its own and the pasting
       // program then waits ~15 s (mutter #5199); an fd closed at once ends it.
-      if (const int fd = xdp_session_selection_write(session, serial); fd >= 0)
+      if (const int fd = channel.write(serial); fd >= 0)
         ::close(fd);
     }
-    xdp_session_selection_write_done(session, serial, ok);
+    channel.writeDone(serial, ok);
     LOG_INFO(
         "diag: portal SelectionTransfer serial %u %s: %s, %lld bytes in %lld ms, SelectionWriteDone(%s)", serial, mime,
         what, static_cast<long long>(bytes), static_cast<long long>(msSince(start)), ok ? "true" : "false"
@@ -293,7 +293,7 @@ void PortalClipboard::serveSelectionTransfer(EiClipboard *cache, XdpSession *ses
     return;
   }
 
-  const int fd = xdp_session_selection_write(session, serial);
+  const int fd = channel.write(serial);
   fdTaken = true;
   if (fd < 0) {
     finish(false, "SelectionWrite returned no fd", 0);
@@ -334,10 +334,10 @@ void PortalClipboard::serveSelectionTransfer(EiClipboard *cache, XdpSession *ses
 }
 
 bool PortalClipboard::readSelectionIntoCache(
-    EiClipboard *cache, XdpSession *session, const char *const *mimeTypes, qint64 maxBytes
+    EiClipboard *cache, SelectionChannel &channel, const char *const *mimeTypes, qint64 maxBytes
 )
 {
-  if (!cache || !session || !mimeTypes || !mimeTypes[0])
+  if (!cache || !mimeTypes || !mimeTypes[0])
     return false;
 
   if (!pickSupportedMime(mimeTypes)) {
@@ -356,7 +356,7 @@ bool PortalClipboard::readSelectionIntoCache(
     if (!g_strv_contains(mimeTypes, entry.mime))
       continue;
 
-    auto bytes = readSelectionBytes(session, entry.mime, maxBytes);
+    auto bytes = readSelectionBytes(channel, entry.mime, maxBytes);
     if (bytes.isEmpty()) {
       LOG_DEBUG("clipboard read returned no data for mime: %s", entry.mime);
       continue;

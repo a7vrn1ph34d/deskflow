@@ -369,6 +369,10 @@ QVariant Settings::defaultValue(const QString &key)
   if (key == Client::UhidKeyboard)
     return false;
 
+  // fork: GNOME's own remote desktop session when mutter offers it (see MutterRemoteDesktop)
+  if (key == Client::RemoteDesktop)
+    return QStringLiteral("mutter");
+
   // fork: off by default (see OSXKeyRemap)
   if (key == Server::CapsLockAsF18)
     return false;

@@ -35,7 +35,7 @@ class EventQueueTimer;
 namespace deskflow {
 
 class EiKeyState;
-class PortalRemoteDesktop;
+class IRemoteDesktop;
 class PortalInputCapture;
 class PortalGlobalShortcuts;
 class EiClipboard;
@@ -96,7 +96,7 @@ public:
   // Send clipboard event (needed by PortalInputCapture)
   void sendClipboardEvent(EventTypes type, ClipboardID id) const;
 
-  // Local clipboard cache (used by PortalRemoteDesktop to land selection reads)
+  // Local clipboard cache (used by the remote desktop session to land selection reads)
   EiClipboard *getClipboardCache() const
   {
     return m_clipboard;
@@ -206,7 +206,7 @@ private:
 
   mutable std::mutex m_mutex;
 
-  PortalRemoteDesktop *m_portalRemoteDesktop = nullptr;
+  IRemoteDesktop *m_remoteDesktop = nullptr;
   PortalInputCapture *m_portalInputCapture = nullptr;
   PortalGlobalShortcuts *m_portalGlobalShortcuts = nullptr;
 

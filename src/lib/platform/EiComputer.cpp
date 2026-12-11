@@ -19,6 +19,7 @@
 #include "platform/EiEventQueueBuffer.h"
 #include "platform/EiKeyState.h"
 #include "platform/PortalInputCapture.h"
+#include "platform/MutterRemoteDesktop.h"
 #include "platform/PortalRemoteDesktop.h"
 #include "platform/RtkitPriority.h"
 
@@ -73,7 +74,15 @@ EiComputer::EiComputer(bool isPrimary, IEventQueue *events, bool usePortal)
       m_events->addHandler(EventTypes::EISessionClosed, getEventTarget(), [this](const auto &) {
         handlePortalSessionClosed();
       });
-      m_portalRemoteDesktop = new PortalRemoteDesktop(this, m_events);
+      // fork: GNOME's own remote desktop session needs no permission dialog
+      // and no restore token; the portal stays for other desktops
+      if (Settings::value(Settings::Client::RemoteDesktop).toString() != QStringLiteral("portal") &&
+          MutterRemoteDesktop::isAvailable()) {
+        LOG_INFO("remote desktop: using GNOME's own session (no portal, no permission dialog)");
+        m_remoteDesktop = new MutterRemoteDesktop(this, m_events);
+      } else {
+        m_remoteDesktop = new PortalRemoteDesktop(this, m_events);
+      }
       // Create clipboard for remote desktop (secondary computer)
       m_clipboard = new EiClipboard(kClipboardClipboard);
     }
@@ -109,7 +118,7 @@ EiComputer::~EiComputer()
   delete m_portalGlobalShortcuts;
 #endif
   delete m_portalInputCapture;
-  delete m_portalRemoteDesktop;
+  delete m_remoteDesktop;
 }
 
 void EiComputer::eiLogEvent(ei_log_priority priority, const char *message) const
@@ -555,8 +564,8 @@ bool EiComputer::setClipboard(ClipboardID id, const IClipboard *clipboard)
 
   bool ok = IClipboard::copy(m_clipboard, clipboard);
 
-  if (ok && m_portalRemoteDesktop && id == kClipboardClipboard) {
-    m_portalRemoteDesktop->claimClipboard();
+  if (ok && m_remoteDesktop && id == kClipboardClipboard) {
+    m_remoteDesktop->claimClipboard();
   }
 
   return ok;

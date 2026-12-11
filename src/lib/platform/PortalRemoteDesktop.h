@@ -9,6 +9,7 @@
 
 #include "mt/Thread.h"
 #include "platform/EiComputer.h"
+#include "platform/RemoteDesktop.h"
 
 #include <glib.h>
 #include <atomic>
@@ -18,13 +19,13 @@
 
 namespace deskflow {
 
-class PortalRemoteDesktop
+class PortalRemoteDesktop : public IRemoteDesktop
 {
 public:
   PortalRemoteDesktop(EiComputer *computer, IEventQueue *events);
-  ~PortalRemoteDesktop();
+  ~PortalRemoteDesktop() override;
 
-  void claimClipboard() const;
+  void claimClipboard() const override;
 
 private:
   void glibThread(const void *);

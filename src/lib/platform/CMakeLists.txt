@@ -188,6 +188,9 @@ elseif(UNIX)
         PortalInputCapture.h
         PortalRemoteDesktop.cpp
         PortalRemoteDesktop.h
+        MutterRemoteDesktop.cpp
+        MutterRemoteDesktop.h
+        RemoteDesktop.h
       )
       if(HAVE_LP_CLIPBOARD)
         list(APPEND PLATFORM_SOURCES
