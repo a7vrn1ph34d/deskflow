@@ -252,5 +252,8 @@ enum class EventTypes : uint32_t
 
   /// Stop libei
   EISessionClosed,
+
+  /// fork: the desktop's size changed (GnomeShell::Shape, no libei session)
+  DesktopShapeChanged,
 };
 } // namespace deskflow

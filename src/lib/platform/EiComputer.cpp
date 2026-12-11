@@ -19,6 +19,9 @@
 #include "platform/EiClipboard.h"
 #include "platform/EiEventQueueBuffer.h"
 #include "platform/EiKeyState.h"
+#ifdef HAVE_GNOME_DESKTOP
+#include "platform/GnomeDesktop.h"
+#endif
 #include "platform/PortalInputCapture.h"
 #include "platform/MutterRemoteDesktop.h"
 #include "platform/PortalRemoteDesktop.h"
@@ -56,7 +59,13 @@ EiComputer::EiComputer(bool isPrimary, IEventQueue *events, bool usePortal)
   deskflow::installRtkitThreadPriority(); // fork: highest scheduling for the input threads
   if (!isPrimary) {
     m_activity = std::make_unique<deskflow::UinputActivity>();
-    m_lockPointer = std::make_unique<deskflow::UinputPointer>();
+    m_kernelPointer = std::make_unique<deskflow::UinputPointer>();
+    m_preferKernelPointer = Settings::value(Settings::Client::KernelPointer).toBool();
+    LOG_INFO(
+        "relayed mouse: %s", !m_kernelPointer->isAvailable() ? "libei (no /dev/uinput)"
+                             : m_preferKernelPointer        ? "kernel pointer (uinput)"
+                                                            : "libei, kernel pointer while there is none"
+    );
   }
   initEi();
   m_keyState = new EiKeyState(this, events);
@@ -79,10 +88,27 @@ EiComputer::EiComputer(bool isPrimary, IEventQueue *events, bool usePortal)
       m_events->addHandler(EventTypes::EISessionClosed, getEventTarget(), [this](const auto &) {
         handlePortalSessionClosed();
       });
-      // fork: GNOME's own remote desktop session needs no permission dialog
-      // and no restore token; the portal stays for other desktops
-      if (Settings::value(Settings::Client::RemoteDesktop).toString() != QStringLiteral("portal") &&
-          MutterRemoteDesktop::isAvailable()) {
+      // fork: on GNOME no session at all when Xwayland is there (the
+      // keyboard, mouse and touchpad are kernel devices); else GNOME's own
+      // remote desktop session, which needs no permission dialog and no
+      // restore token; the portal stays for other desktops
+      const auto mode = Settings::value(Settings::Client::RemoteDesktop).toString();
+#ifdef HAVE_GNOME_DESKTOP
+      // the keyboard must be the uhid one too: keys it cannot send go through libei
+      if (mode == QStringLiteral("auto") && m_preferKernelPointer && kernelPointer(nullptr) &&
+          Settings::value(Settings::Client::UhidKeyboard).toBool() && GnomeDesktop::isUsable()) {
+        LOG_INFO(
+            "remote desktop: none (keyboard, mouse and touchpad are kernel devices, the clipboard goes through "
+            "Xwayland)"
+        );
+        m_events->addHandler(EventTypes::DesktopShapeChanged, getEventTarget(), [this](const auto &e) {
+          const auto *shape = static_cast<GnomeDesktop::Shape *>(e.getData());
+          applyShape(shape->x, shape->y, shape->w, shape->h);
+        });
+        m_remoteDesktop = new GnomeDesktop(this, m_events);
+      } else
+#endif
+          if (mode != QStringLiteral("portal") && MutterRemoteDesktop::isAvailable()) {
         LOG_INFO("remote desktop: using GNOME's own session (no portal, no permission dialog)");
         m_remoteDesktop = new MutterRemoteDesktop(this, m_events);
       } else {
@@ -111,6 +137,7 @@ EiComputer::~EiComputer()
 {
   m_events->adoptBuffer(nullptr);
   m_events->removeHandler(EventTypes::System, m_events->getSystemTarget());
+  m_events->removeHandler(EventTypes::DesktopShapeChanged, getEventTarget());
 
   cancelIdleEmulationTimer();
 
@@ -356,7 +383,7 @@ void EiComputer::fakeMouseButton(ButtonID button, bool press)
 {
   uint32_t code;
 
-  if (!m_eiPointer && !(m_lockPointer && m_lockPointer->isAvailable()))
+  if (!m_eiPointer && !kernelPointer(nullptr))
     return;
 
   switch (button) {
@@ -374,9 +401,8 @@ void EiComputer::fakeMouseButton(ButtonID button, bool press)
     break;
   }
 
-  if (!m_eiPointer) {
-    // fork: no libei pointer (screen locked): the kernel pointer
-    m_lockPointer->button(static_cast<uint16_t>(code), press);
+  if (kernelPointer(m_eiPointer)) {
+    m_kernelPointer->button(static_cast<uint16_t>(code), press);
     return;
   }
   ensureEmulating();
@@ -393,12 +419,11 @@ void EiComputer::fakeMouseMove(int32_t x, int32_t y)
     return;
   }
 
-  if (!m_eiAbs) {
-    // fork: no libei pointer (screen locked): the kernel pointer
+  if (!m_eiAbs || kernelPointer(m_eiAbs)) {
     m_cursorX = x;
     m_cursorY = y;
-    if (m_lockPointer && m_isShapeInitialized)
-      m_lockPointer->moveTo(x, y, m_x, m_y, m_w - m_x, m_h - m_y);
+    if (kernelPointer(m_eiAbs) && m_isShapeInitialized)
+      m_kernelPointer->moveTo(x, y, m_x, m_y, m_w - m_x, m_h - m_y);
     return;
   }
 
@@ -409,13 +434,13 @@ void EiComputer::fakeMouseMove(int32_t x, int32_t y)
 
 void EiComputer::fakeMouseRelativeMove(int32_t dx, int32_t dy) const
 {
-  if (!m_eiPointer) {
-    // fork: no libei pointer (screen locked): move the kernel pointer by as much
-    if (m_lockPointer && m_isShapeInitialized) {
+  if (!m_eiPointer || kernelPointer(m_eiPointer)) {
+    // fork: the kernel pointer is absolute: move it by as much
+    if (kernelPointer(m_eiPointer) && m_isShapeInitialized) {
       auto *self = const_cast<EiComputer *>(this);
       self->m_cursorX = std::clamp(m_cursorX + dx, static_cast<int32_t>(m_x), static_cast<int32_t>(m_w) - 1);
       self->m_cursorY = std::clamp(m_cursorY + dy, static_cast<int32_t>(m_y), static_cast<int32_t>(m_h) - 1);
-      m_lockPointer->moveTo(m_cursorX, m_cursorY, m_x, m_y, m_w - m_x, m_h - m_y);
+      m_kernelPointer->moveTo(m_cursorX, m_cursorY, m_x, m_y, m_w - m_x, m_h - m_y);
     }
     return;
   }
@@ -427,13 +452,12 @@ void EiComputer::fakeMouseRelativeMove(int32_t dx, int32_t dy) const
 
 void EiComputer::fakeMouseWheel(ScrollDelta delta) const
 {
-  if (!m_eiPointer) {
-    // fork: no libei pointer (screen locked): the kernel pointer's wheel
-    if (m_lockPointer) {
+  if (!m_eiPointer || kernelPointer(m_eiPointer)) {
+    if (kernelPointer(m_eiPointer)) {
       double x = delta.x;
       double y = delta.y;
       applyScrollModifier(x, y);
-      m_lockPointer->wheel(static_cast<int32_t>(x * 120.0 / s_scrollDelta), static_cast<int32_t>(y * 120.0 / s_scrollDelta));
+      m_kernelPointer->wheel(x * 120.0 / s_scrollDelta, y * 120.0 / s_scrollDelta);
     }
     return;
   }
@@ -569,7 +593,7 @@ void EiComputer::enter()
   if (!m_isPrimary && m_activity) {
     m_activity->pulse(); // wake a blanked screen, as a local mouse would
   }
-  if (!m_isPrimary && m_eiAbs) {
+  if (!m_isPrimary && (m_eiAbs || kernelPointer(nullptr))) {
     // Emulation is started lazily by ensureEmulating() on the first injected
     // input and released again after a short idle, so this computer can DPMS-sleep
     // while the cursor sits here with no relayed activity.
@@ -742,7 +766,11 @@ void EiComputer::updateShape()
     LOG_DEBUG("logical output size: unchanged (no region-reporting device present)");
     return;
   }
+  applyShape(newX, newY, newW, newH);
+}
 
+void EiComputer::applyShape(std::uint32_t newX, std::uint32_t newY, std::uint32_t newW, std::uint32_t newH)
+{
   LOG_DEBUG("logical output size: %dx%d@%d.%d", newW, newH, newX, newY);
 
   const bool changed = newX != m_x || newY != m_y || newW != m_w || newH != m_h;

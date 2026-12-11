@@ -199,6 +199,17 @@ elseif(UNIX)
           PortalClipboard.cpp
           PortalClipboard.h
         )
+        # fork: GNOME without a remote desktop session, clipboard via Xwayland
+        find_library(XFIXES_LIBRARY Xfixes)
+        if(XFIXES_LIBRARY)
+          list(APPEND PLATFORM_SOURCES
+            GnomeDesktop.cpp
+            GnomeDesktop.h
+            XwaylandClipboard.cpp
+            XwaylandClipboard.h
+          )
+          set(HAVE_GNOME_DESKTOP ON)
+        endif()
       endif()
       if(HAVE_LP_SHORTCUTS)
         list(APPEND PLATFORM_SOURCES
@@ -231,6 +242,10 @@ if(UNIX)
     endif()
     if (HAVE_LP_CLIPBOARD)
       target_compile_definitions(platform PUBLIC HAVE_LIBPORTAL_CLIPBOARD)
+    endif()
+    if (HAVE_GNOME_DESKTOP)
+      target_compile_definitions(platform PUBLIC HAVE_GNOME_DESKTOP)
+      target_link_libraries(platform PRIVATE ${XFIXES_LIBRARY})
     endif()
     if (HAVE_LP_SHORTCUTS)
       target_compile_definitions(platform PUBLIC HAVE_LIBPORTAL_SHORTCUTS)

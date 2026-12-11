@@ -81,7 +81,7 @@ bool UinputPointer::ensureCreated(int32_t width, int32_t height)
   m_created = true;
   m_width = width;
   m_height = height;
-  LOG_INFO("lock screen pointer created (uinput, %dx%d)", width, height);
+  LOG_INFO("kernel pointer created (uinput, %dx%d)", width, height);
   return true;
 }
 
@@ -113,9 +113,19 @@ void UinputPointer::button(uint16_t code, bool press)
   emit(EV_SYN, SYN_REPORT, 0);
 }
 
-void UinputPointer::wheel(int32_t x, int32_t y)
+void UinputPointer::wheel(double fx, double fy)
 {
-  if (!m_created || (x == 0 && y == 0)) {
+  if (!m_created) {
+    return;
+  }
+  // keep what is below 1/120 so slow smooth scrolling is not lost
+  m_hiResX += fx;
+  m_hiResY += fy;
+  const auto x = static_cast<int32_t>(m_hiResX);
+  const auto y = static_cast<int32_t>(m_hiResY);
+  m_hiResX -= x;
+  m_hiResY -= y;
+  if (x == 0 && y == 0) {
     return;
   }
   // hi-res units as they come, whole notches once they add up (older programs

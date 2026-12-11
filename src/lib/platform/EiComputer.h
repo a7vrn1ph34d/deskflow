@@ -120,6 +120,8 @@ protected:
   std::string getSecureInputApp() const override;
 
   void updateShape();
+  //! fork: \p w and \p h are the right and bottom edges, as updateShape computes them
+  void applyShape(std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h);
   void addDevice(ei_device *device);
   void removeDevice(ei_device *device);
 
@@ -180,8 +182,15 @@ private:
   mutable std::unique_ptr<deskflow::UinputTouchpad> m_touchpad;
   // fork: relayed input counts as user activity in GNOME (secondary only)
   std::unique_ptr<deskflow::UinputActivity> m_activity;
-  // fork: pointer for when there is no libei pointer (lock screen, secondary only)
-  mutable std::unique_ptr<deskflow::UinputPointer> m_lockPointer;
+  // fork: kernel pointer for the relayed mouse (secondary only, see UinputPointer)
+  mutable std::unique_ptr<deskflow::UinputPointer> m_kernelPointer;
+  bool m_preferKernelPointer = true;
+  //! fork: whether relayed mouse input goes to the kernel pointer instead of
+  //! the libei device \p eiDevice (nullptr: there is none)
+  bool kernelPointer(const ei_device *eiDevice) const
+  {
+    return m_kernelPointer && m_kernelPointer->isAvailable() && (m_preferKernelPointer || !eiDevice);
+  }
   ei_device *m_eiKeyboard = nullptr;
   ei_device *m_eiAbs = nullptr;
 

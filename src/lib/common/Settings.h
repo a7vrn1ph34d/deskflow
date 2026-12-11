@@ -47,6 +47,8 @@ public:
     inline static const auto TouchPinchScale = QStringLiteral("client/touchPinchScale");
     // fork: size of the server's trackpad last seen, "width,height" in 1/100 mm (UinputTouchpad)
     inline static const auto TouchpadSize = QStringLiteral("client/touchpadSize");
+    // fork: relayed mouse through the kernel pointer (UinputPointer) even when libei has one
+    inline static const auto KernelPointer = QStringLiteral("client/kernelPointer");
     // fork: keys from a macOS server on a virtual Apple keyboard (UhidKeyboard), by physical position
     inline static const auto UhidKeyboard = QStringLiteral("client/uhidKeyboard");
     // fork: "mutter" (GNOME's own remote desktop session, no dialog) or "portal" (xdg-desktop-portal)
@@ -296,6 +298,7 @@ private:
     , Client::TouchSwipeScale
     , Client::TouchPinchScale
     , Client::TouchpadSize
+    , Client::KernelPointer
     , Client::UhidKeyboard
     , Client::RemoteDesktop
     , Core::CoreMode

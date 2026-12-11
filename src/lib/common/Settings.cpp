@@ -362,6 +362,9 @@ QVariant Settings::defaultValue(const QString &key)
   // replay the fingers as they are; on intel-macbook-pro gesture speed is set
   // after libinput's gesture decision instead (HomeLab homelab-touchpad-shim),
   // since changing finger positions here can turn a scroll into a pinch.
+  if (key == Client::KernelPointer)
+    return true;
+
   if (key == Client::TouchScrollScale || key == Client::TouchSwipeScale || key == Client::TouchPinchScale)
     return 1.0;
 
@@ -369,9 +372,10 @@ QVariant Settings::defaultValue(const QString &key)
   if (key == Client::UhidKeyboard)
     return false;
 
-  // fork: GNOME's own remote desktop session when mutter offers it (see MutterRemoteDesktop)
+  // fork: auto = no session on GNOME when Deskflow's extension runs (GnomeShell), else GNOME's own
+  // remote desktop session (MutterRemoteDesktop), else the portal; or mutter / portal
   if (key == Client::RemoteDesktop)
-    return QStringLiteral("mutter");
+    return QStringLiteral("auto");
 
   // fork: off by default (see OSXKeyRemap)
   if (key == Server::CapsLockAsF18)
