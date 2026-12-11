@@ -23,8 +23,16 @@ if(UNIX AND NOT APPLE)
   # fork: without the clipboard API (libportal < 0.10, e.g. Ubuntu 26.04 ships
   # 0.9.1) the Wayland client silently has no system clipboard at all. Build
   # libportal 0.10 statically and point PKG_CONFIG_PATH at it (see docs).
+  # A warning was missed once (2026-12-11: a deb without clipboard was installed
+  # and the Linux clipboard was dead for 8 hours), so stop unless asked not to.
+  option(DESKFLOW_ALLOW_NO_PORTAL_CLIPBOARD "Build without the libportal clipboard API" OFF)
   if(NOT HAVE_LP_CLIPBOARD)
-    message(WARNING "libportal ${LIBPORTAL_VERSION} has no clipboard API: Wayland clipboard sharing will not work")
+    if(DESKFLOW_ALLOW_NO_PORTAL_CLIPBOARD)
+      message(WARNING "libportal ${LIBPORTAL_VERSION} has no clipboard API: Wayland clipboard sharing will not work")
+    else()
+      message(FATAL_ERROR "libportal ${LIBPORTAL_VERSION} has no clipboard API: Wayland clipboard sharing would not work. "
+                          "Point PKG_CONFIG_PATH at libportal >= 0.10, or pass -DDESKFLOW_ALLOW_NO_PORTAL_CLIPBOARD=ON.")
+    endif()
   endif()
 endif()
 
