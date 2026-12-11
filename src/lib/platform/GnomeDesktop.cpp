@@ -10,6 +10,7 @@
 #include "base/TMethodJob.h"
 #include "mt/Thread.h"
 #include "platform/EiComputer.h"
+#include "common/Settings.h"
 #include "platform/UinputTouchpad.h" // isTestClient
 #include "platform/XwaylandClipboard.h"
 
@@ -103,8 +104,8 @@ GnomeDesktop::GnomeDesktop(EiComputer *computer, IEventQueue *events) : m_comput
   m_loop = g_main_loop_new(m_context, true);
   m_thread = new Thread(new TMethodJob<GnomeDesktop>(this, &GnomeDesktop::glibThread));
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
-  if (isTestClient()) {
-    LOG_INFO("clipboard: off (test client)");
+  if (!sharesClipboard()) {
+    LOG_INFO("clipboard: off (%s)", isTestClient() ? "test client" : "client/shareClipboard is false");
     return;
   }
   m_clipboard = std::make_unique<XwaylandClipboard>(
@@ -135,6 +136,11 @@ GnomeDesktop::~GnomeDesktop()
     g_object_unref(m_bus);
 }
 
+bool GnomeDesktop::sharesClipboard()
+{
+  return !isTestClient() && Settings::value(Settings::Client::ShareClipboard).toBool();
+}
+
 bool GnomeDesktop::isUsable()
 {
   g_autoptr(GError) error = nullptr;
@@ -151,7 +157,7 @@ bool GnomeDesktop::isUsable()
   if (!gnome)
     return false;
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
-  if (!XwaylandClipboard::isAvailable()) {
+  if (sharesClipboard() && !XwaylandClipboard::isAvailable()) {
     LOG_INFO("gnome: no Xwayland to share the clipboard through; using a remote desktop session");
     return false;
   }
