@@ -663,8 +663,9 @@ void XwaylandClipboard::post(std::function<void()> command)
     m_commands.push_back(std::move(command));
   }
   const char byte = 1;
-  if (m_wake[1] >= 0)
-    (void)::write(m_wake[1], &byte, 1);
+  // a full pipe already wakes the thread, so a failed write needs nothing
+  if (m_wake[1] >= 0 && ::write(m_wake[1], &byte, 1) < 0) {
+  }
 }
 
 int XwaylandClipboard::read(const std::string &mimeType)
