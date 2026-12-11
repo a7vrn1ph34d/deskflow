@@ -37,6 +37,7 @@
 #include "platform/OSXScreenSaver.h"
 #include "deskflow/TouchFrame.h"
 #include "base/ThreadPriority.h"
+#include "platform/CursorBalance.h"
 
 #include <AppKit/NSEvent.h>
 #include <AppKit/NSTouch.h>
@@ -190,6 +191,11 @@ OSXComputer::OSXComputer(IEventQueue *events, bool isPrimary, bool enableLangSyn
                                  "diag: while on a client: %s%s%s", what, app ? ": " : "",
                                  app ? (app.localizedName ? app.localizedName.UTF8String : "?") : ""
                              );
+                             if (name == NSWorkspaceDidActivateApplicationNotification) {
+                               computer->checkCursorAfterActivation(
+                                   app && app.localizedName ? app.localizedName.UTF8String : "?"
+                               );
+                             }
                            }];
         [observers addObject:o];
       };
@@ -253,6 +259,10 @@ OSXComputer::OSXComputer(IEventQueue *events, bool isPrimary, bool enableLangSyn
 
 OSXComputer::~OSXComputer()
 {
+  { // fork: delayed cursor checks still queued must not touch this object
+    std::lock_guard<std::mutex> lock(m_cursorAlive->mutex);
+    m_cursorAlive->alive = false;
+  }
   stopTouchCapture(); // fork
   disable();
 
@@ -730,7 +740,31 @@ void OSXComputer::showCursor()
 
   CFRelease(propertyString);
 
-  CGError error = CGDisplayShowCursor(m_displayID);
+  // fork (2026-12-11): while on a client the cursor may have been hidden more
+  // than once (rehideCursorIfShown), and whether macOS kept counting those hides
+  // is not known, so show until it is visible, never more often than we hid.
+  // ensureCursorShownAfterEnter() looks again a little later.
+  CGError error = kCGErrorSuccess;
+  {
+    std::lock_guard<std::mutex> lock(m_cursorMutex);
+    const int hides = m_cursorHides;
+    const int shows = deskflow::cursor::showAfterHides(
+        hides,
+        [&] {
+          error = CGDisplayShowCursor(m_displayID);
+          return error == kCGErrorSuccess;
+        },
+        [] { return bool(CGCursorIsVisible()); }
+    );
+    if (hides > 1 || shows > 1) {
+      LOG_INFO(
+          "cursor: %d hide(s) since leave, %d show(s) made it %s", hides, shows,
+          CGCursorIsVisible() ? "visible" : "not visible yet"
+      );
+    }
+    m_showBudget = std::max(0, hides - shows);
+    m_cursorHides = 0;
+  }
   if (error != kCGErrorSuccess) {
     LOG_ERR("failed to show cursor, error=%d", error);
   }
@@ -753,7 +787,17 @@ void OSXComputer::hideCursor()
 
   CFRelease(propertyString);
 
-  CGError error = CGDisplayHideCursor(m_displayID);
+  CGError error;
+  {
+    std::lock_guard<std::mutex> lock(m_cursorMutex); // fork: see showCursor()
+    error = CGDisplayHideCursor(m_displayID);
+    if (error == kCGErrorSuccess) {
+      ++m_cursorHides;
+    }
+    m_showBudget = 0; // a delayed check from an earlier enter must not undo this
+    m_rehides = 0;
+    m_rehideFailed = {};
+  }
   if (error != kCGErrorSuccess) {
     LOG_ERR("failed to hide cursor, error=%d", error);
   }
@@ -764,6 +808,101 @@ void OSXComputer::hideCursor()
   logCursorVisibility();
 
   m_cursorHidden = true;
+}
+
+// fork (2026-12-11): the cursor of this computer showing (and moving) while the
+// pointer is on a client. Cause, from research/cursor-probe run 2: whenever
+// another app comes to the front, macOS shows a cursor that a background
+// process (us) had hidden; leave() hid it only once. So while on a client hide
+// it again each time it shows: right after an app activation (NSWorkspace
+// notification) and, for activations that are not reported, on the next local
+// mouse move. Every hide that worked is counted so enter() can answer it.
+void OSXComputer::rehideCursorIfShown(const char *trigger)
+{
+  if (!m_isPrimary || m_isOnComputer || !CGCursorIsVisible()) {
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> lock(m_cursorMutex);
+  if (m_isOnComputer || !CGCursorIsVisible()) {
+    return; // enter() came first, or another trigger already hid it
+  }
+  // a hide that did not take: do not stack more on every mouse move
+  if (m_rehideFailed != std::chrono::steady_clock::time_point{} && now - m_rehideFailed < std::chrono::milliseconds(250)) {
+    return;
+  }
+  CFStringRef propertyString = CFStringCreateWithCString(nullptr, "SetsCursorInBackground", kCFStringEncodingMacRoman);
+  CGSSetConnectionProperty(_CGSDefaultConnection(), _CGSDefaultConnection(), propertyString, kCFBooleanTrue);
+  CFRelease(propertyString);
+  const CGError error = CGDisplayHideCursor(m_displayID);
+  if (error == kCGErrorSuccess) {
+    ++m_cursorHides;
+    ++m_rehides;
+  }
+  const bool took = error == kCGErrorSuccess && !CGCursorIsVisible();
+  m_rehideFailed = took ? std::chrono::steady_clock::time_point{} : now;
+  LOG_INFO(
+      "cursor: shown while on a client, hidden again (%s, error %d) after %s, %lld ms after leave, front app %s, "
+      "re-hide %d since leave",
+      took ? "took" : "still visible", error, trigger,
+      (long long)std::chrono::duration_cast<std::chrono::milliseconds>(now - m_leaveTime).count(),
+      frontAppName().c_str(), m_rehides
+  );
+}
+
+// Runs fn on a background queue after ms, unless this computer is gone by then.
+void OSXComputer::afterDelay(int ms, std::function<void()> fn)
+{
+  std::shared_ptr<CursorAlive> alive = m_cursorAlive;
+  dispatch_after(
+      dispatch_time(DISPATCH_TIME_NOW, int64_t(ms) * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+      ^{
+        std::lock_guard<std::mutex> lock(alive->mutex);
+        if (alive->alive) {
+          fn();
+        }
+      }
+  );
+}
+
+// The activation notification and the show it causes come in no fixed order
+// (probe: shown 4-15 ms after the activation), and the user may not move the
+// mouse on this computer for a while, so look now and a few more times shortly
+// after. These are bounded one-shot checks, not a poll: no event says "macOS
+// just showed the cursor".
+void OSXComputer::checkCursorAfterActivation(const std::string &app)
+{
+  rehideCursorIfShown(("activation of " + app).c_str());
+  for (const int ms : {30, 150, 500}) {
+    afterDelay(ms, [this, app, ms] {
+      rehideCursorIfShown(("activation of " + app + " +" + std::to_string(ms) + " ms").c_str());
+    });
+  }
+}
+
+// After enter() the cursor must end up visible. If it is still hidden a moment
+// later (visibility can lag a show), show again, but only while we hid more
+// often than we showed, so the hide count never goes below where we found it.
+void OSXComputer::ensureCursorShownAfterEnter()
+{
+  for (const int ms : {100, 500}) {
+    afterDelay(ms, [this, ms] {
+      std::lock_guard<std::mutex> lock(m_cursorMutex);
+      if (!m_isOnComputer || CGCursorIsVisible()) {
+        return;
+      }
+      if (m_showBudget <= 0) {
+        LOG_WARN("cursor: still not visible %d ms after the pointer came back, and every hide was answered", ms);
+        return;
+      }
+      const CGError error = CGDisplayShowCursor(m_displayID);
+      --m_showBudget;
+      LOG_WARN(
+          "cursor: still not visible %d ms after the pointer came back, showed once more (error %d): %s", ms, error,
+          CGCursorIsVisible() ? "visible" : "still not visible"
+      );
+    });
+  }
 }
 
 // fork (2026-12-11) diagnostics for "both screens show a moving pointer, clicks
@@ -973,6 +1112,7 @@ void OSXComputer::enter()
 
   if (m_isPrimary) {
     diagCursorOnEnter();
+    ensureCursorShownAfterEnter();
     // re-couple the mouse to the cursor, undoing the capture from leave()
     CGAssociateMouseAndMouseCursorPosition(true);
     setZeroSuppressionInterval();
@@ -2518,6 +2658,7 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
     computer->onMouseMove(event);
     if (!computer->m_isOnComputer && computer->m_isPrimary) {
       computer->diagCursorOffComputer();
+      computer->rehideCursorIfShown("a mouse move"); // fork: backstop, see rehideCursorIfShown
     }
     break;
   case kCGEventScrollWheel:

@@ -9,6 +9,9 @@
 #pragma once
 
 #include <chrono>
+#include <functional>
+#include <mutex>
+#include <string>
 
 #include "deskflow/PlatformComputer.h"
 #include "platform/OSXClipboard.h"
@@ -158,6 +161,12 @@ private:
   void hideCursor();
   void diagCursorOffComputer();
   void diagCursorOnEnter();
+  // fork (2026-12-11): macOS shows a cursor hidden by a background process
+  // whenever another app comes to the front (research/cursor-probe run 2), so
+  // while on a client the server hides it again each time that happens.
+  void rehideCursorIfShown(const char *trigger);
+  void checkCursorAfterActivation(const std::string &app);
+  void ensureCursorShownAfterEnter();
 
   // map deskflow mouse button to mac buttons
   ButtonID mapDeskflowButtonToMac(uint16_t) const;
@@ -335,6 +344,21 @@ private:
   std::vector<MouseButtonEventMapType> MouseButtonEventMap;
 
   bool m_cursorHidden;
+  // fork: our CGDisplayHideCursor calls not yet answered by a show (leave()'s
+  // hide plus every re-hide that took effect); see platform/CursorBalance.h
+  std::mutex m_cursorMutex;
+  int m_cursorHides = 0;
+  int m_rehides = 0;                                    // re-hides since leave(), for the log
+  std::chrono::steady_clock::time_point m_rehideFailed{}; // last re-hide that did not take
+  int m_showBudget = 0; // shows still allowed after enter (never more shows than hides)
+  // delayed cursor checks run on a dispatch queue; they skip once this is gone
+  struct CursorAlive
+  {
+    std::mutex mutex;
+    bool alive = true;
+  };
+  std::shared_ptr<CursorAlive> m_cursorAlive = std::make_shared<CursorAlive>();
+  void afterDelay(int ms, std::function<void()> fn);
   // fork: cursor diagnostics while on a client (diagCursorOffComputer)
   CGPoint m_frozenPos{};
   std::chrono::steady_clock::time_point m_leaveTime{};
