@@ -290,6 +290,11 @@ void Server::adoptClient(BaseClientProxy *client)
   // send configuration options to client
   sendOptions(client);
 
+  // fork: clipboard v2 offered before this client was accepted
+  if (client->isClipboardV2()) {
+    onClipboardV2Client(client);
+  }
+
   // activate computer saver on new client if active on the primary computer
   if (m_activeSaver != nullptr) {
     client->screensaver(true);
@@ -1259,6 +1264,12 @@ void Server::onClipboardItem(BaseClientProxy *from, ClipboardItemPtr item)
 
 void Server::onClipboardV2Client(BaseClientProxy *client)
 {
+  // a client can offer v2 before adoptClient() accepts it; it may then be
+  // turned away (same name already connected) and deleted. adoptClient()
+  // registers it once accepted, removeClient() always unregisters it.
+  if (!m_clientSet.contains(client)) {
+    return;
+  }
   m_clipboardHub.addPeer(client, [client](ClipboardItemPtr item, bool urgent) {
     client->sendClipboardItem(std::move(item), urgent);
   });
@@ -2031,6 +2042,9 @@ bool Server::addClient(BaseClientProxy *client)
 bool Server::removeClient(BaseClientProxy *client)
 {
   using enum EventTypes;
+  // fork: also for a client that was never accepted (see onClipboardV2Client)
+  m_clipboardHub.removePeer(client);
+
   // return false if not in list
   ClientSet::iterator i = m_clientSet.find(client);
   if (i == m_clientSet.end()) {
@@ -2042,7 +2056,6 @@ bool Server::removeClient(BaseClientProxy *client)
   m_events->removeHandler(ClipboardGrabbed, client->getEventTarget());
   m_events->removeHandler(ClipboardChanged, client->getEventTarget());
   m_events->removeHandler(ClipboardItemReady, client->getEventTarget());
-  m_clipboardHub.removePeer(client);
 
   // remove from list
   m_clients.erase(getName(client));
