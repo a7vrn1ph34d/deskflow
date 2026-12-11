@@ -11,6 +11,7 @@
 
 #include <QBuffer>
 #include <QImage>
+#include <QImageReader>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTemporaryDir>
@@ -391,12 +392,16 @@ void ClipboardHistoryTests::maccyImport()
   QTemporaryDir dir;
   ClipboardHistory h("m2");
   QVERIFY(h.open(dir.path()));
-  QCOMPARE(deskflow::clipboard::importMaccyHistory(maccy.path, h), 6);
+  // Qt reads TIFF through a plugin that a Linux build may lack (macOS, where
+  // Maccy runs, has it); without it the TIFF item has nothing to import
+  const bool tiffReadable = QImageReader::supportedImageFormats().contains("tiff");
+  const int expected = tiffReadable ? 6 : 5;
+  QCOMPARE(deskflow::clipboard::importMaccyHistory(maccy.path, h), expected);
 
   std::map<std::string, ClipboardHistory::Entry> byTitle;
   for (const auto &e : h.entries())
     byTitle[e.displayTitle()] = e;
-  QCOMPARE(byTitle.size(), size_t{6});
+  QCOMPARE(byTitle.size(), size_t(expected));
   QCOMPARE(h.entries().front().displayTitle(), std::string("pinned one"));
   QVERIFY(h.entries().front().pinned);
 
@@ -414,7 +419,7 @@ void ClipboardHistoryTests::maccyImport()
   bool image = false;
   for (const auto &e : h.entries())
     image = image || mimesOf(e) == std::string(deskflow::mime::kPng);
-  QVERIFY(image); // TIFF became PNG
+  QCOMPARE(image, tiffReadable); // TIFF became PNG
 
   const auto files = h.content(byTitle["/tmp/a b.txt\n/tmp/c.txt"].id);
   QVERIFY(files);
