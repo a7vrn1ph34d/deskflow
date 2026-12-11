@@ -37,6 +37,7 @@ ClipboardDataLink::ClipboardDataLink(
 ClipboardDataLink::~ClipboardDataLink()
 {
   cancelRetry();
+  m_historySync.reset();
   m_sync.reset();
   closeStream();
 }
@@ -107,7 +108,17 @@ void ClipboardDataLink::handleInput()
   }
   uint8_t code[4];
   while (m_stream != nullptr && m_sync && m_stream->getSize() >= 4) {
-    if (m_stream->read(code, 4) != 4 || !m_sync->handleMessage(code)) {
+    if (m_stream->read(code, 4) != 4) {
+      return;
+    }
+    if (m_historySync && ClipboardHistorySync::isHistoryMessage(code)) {
+      if (!m_historySync->handleMessage(code)) {
+        lost("bad history message");
+        return;
+      }
+      continue;
+    }
+    if (!m_sync->handleMessage(code)) {
       LOG_WARN("unexpected message on the clipboard data connection: %c%c%c%c", code[0], code[1], code[2], code[3]);
       lost("unexpected message");
       return;
@@ -144,6 +155,10 @@ void ClipboardDataLink::handleHello()
   if (m_callbacks.onUp) {
     m_callbacks.onUp();
   }
+  if (m_callbacks.history != nullptr) {
+    m_historySync = std::make_unique<ClipboardHistorySync>(m_stream, *m_callbacks.history, "server");
+    m_callbacks.history->addPeer(m_historySync.get());
+  }
 }
 
 void ClipboardDataLink::lost(const char *why)
@@ -152,6 +167,7 @@ void ClipboardDataLink::lost(const char *why)
   if (why != nullptr) {
     LOG_INFO("diag: clipboard data connection %s, reconnecting in %.0f s", why, kRetrySeconds);
   }
+  m_historySync.reset();
   m_sync.reset();
   closeStream();
   if (wasUp && m_callbacks.onDown) {

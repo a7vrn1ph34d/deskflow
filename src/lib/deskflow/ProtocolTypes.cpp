@@ -50,6 +50,7 @@ const char *const kMsgDClipboardOffer = "DCLO%4i%4i%4i%s%4i%4i";
 const char *const kMsgDClipboardOfferV2 = "DCLO%4i%4i%4i%s";
 const char *const kMsgCClipboardToken = "CCLT%s";
 const char *const kMsgDClipboardFence = "DCLF%s";
+const char *const kMsgDClipboardShowHistory = "DCLS";
 const char *const kClipboardDataHelloPrefix = "deskflow-clipboard-data:";
 const char *const kMsgDClipboardChunk = "DCLK%4i%S";
 const char *const kMsgDClipboardChunkRead = "DCLK%4i%s";

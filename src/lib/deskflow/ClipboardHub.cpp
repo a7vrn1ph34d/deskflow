@@ -6,6 +6,8 @@
 
 #include "deskflow/ClipboardHub.h"
 
+#include <chrono>
+
 #include "base/Log.h"
 
 void ClipboardHub::addPeer(PeerId peer, Send send)
@@ -21,6 +23,28 @@ void ClipboardHub::removePeer(PeerId peer)
 void ClipboardHub::onLocalItem(ClipboardItemPtr item)
 {
   accept(nullptr, std::move(item));
+}
+
+void ClipboardHub::restore(ClipboardItemPtr item)
+{
+  if (!item)
+    return;
+  const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::system_clock::now().time_since_epoch()
+  )
+                       .count();
+  item = item->withFlags(item->flags() & ~(ClipboardItem::kOnConnect | ClipboardItem::kPaste))->withCopiedAt(now);
+  const bool same = m_current && m_current->hash() == item->hash();
+  // our own write comes back from the system clipboard as an unchanged item
+  if (m_writeLocal)
+    m_writeLocal(item);
+  if (same) {
+    m_current = item;
+    if (m_recorder)
+      m_recorder(item, nullptr); // still a copy: back to the top
+    return;
+  }
+  accept(nullptr, item);
 }
 
 void ClipboardHub::onPeerItem(PeerId peer, ClipboardItemPtr item)

@@ -23,6 +23,8 @@ public:
   explicit CoreIpcServer(QObject *parent);
 
   static CoreIpcServer &instance();
+  //! fork: false where no IPC server runs (unit tests)
+  static bool exists();
 
 private:
   void processCommand(QLocalSocket *clientSocket, const QString &command, const QStringList &parts) override;

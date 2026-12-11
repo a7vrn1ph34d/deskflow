@@ -11,6 +11,7 @@
 
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QVariant>
 
 namespace deskflow::core::ipc {
 
@@ -63,15 +64,11 @@ void IpcServer::handleReadyRead()
   const auto clientSocket = qobject_cast<QLocalSocket *>(sender());
   LOG_VERBOSE("%s ipc server ready to read data", m_typeName.constData());
 
-  QByteArray data = clientSocket->readAll();
+  // fork: a message may arrive in pieces; the unfinished tail waits for the
+  // rest (kept on the socket itself)
+  QByteArray data = clientSocket->property("ipcPartial").toByteArray() + clientSocket->readAll();
   if (data.isEmpty()) {
     LOG_WARN("%s ipc server got empty message", m_typeName.constData());
-    return;
-  }
-
-  // we don't handle incomplete messages yet; each socket read must have delimiters.
-  if (!data.contains('\n')) {
-    LOG_WARN("%s ipc server got incomplete message: %s", m_typeName.constData(), data.constData());
     return;
   }
 
@@ -83,6 +80,11 @@ void IpcServer::handleReadyRead()
     QString message = QString::fromUtf8(messageData);
     processMessage(clientSocket, message);
   }
+  if (data.size() > 64 * 1024) {
+    LOG_WARN("%s ipc server dropped an over-long message", m_typeName.constData());
+    data.clear();
+  }
+  clientSocket->setProperty("ipcPartial", data);
 }
 
 void IpcServer::handleDisconnected()
@@ -167,6 +169,15 @@ void IpcServer::broadcastCommand(const QString &command, const QString &args)
     LOG_VERBOSE(
         "%s ipc server has no clients, message queued: %s", m_typeName.constData(), message.toUtf8().constData()
     );
+    // fork: clipboard notifications are only worth their latest value (the
+    // GUI reloads the history), and a popup request is stale by then
+    if (command == QStringLiteral("clipHistoryShow") || command == QStringLiteral("clipReady") ||
+        command == QStringLiteral("clipFailed")) {
+      return;
+    }
+    if (command == QStringLiteral("clipHistoryChanged")) {
+      m_pendingMessages.removeIf([&command](const QString &m) { return m.startsWith(command + '='); });
+    }
     m_pendingMessages.append(message);
     return;
   }

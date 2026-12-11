@@ -13,7 +13,9 @@
 #include "deskflow/KeyTypes.h"
 #include "deskflow/MouseTypes.h"
 
+#include <functional>
 #include <set>
+#include <string>
 
 class PrimaryClient;
 class Event;
@@ -150,6 +152,34 @@ public:
   private:
     Mode m_mode;
     IEventQueue *m_events;
+  };
+
+  //! fork: runs a function of the server (clipboard history hotkey)
+  class CallbackAction : public Action
+  {
+  public:
+    CallbackAction(std::string name, std::function<void()> callback)
+        : m_name(std::move(name)),
+          m_callback(std::move(callback))
+    {
+    }
+    Action *clone() const override
+    {
+      return new CallbackAction(*this);
+    }
+    std::string format() const override
+    {
+      return m_name + "()";
+    }
+    void perform(const Event &) override
+    {
+      if (m_callback)
+        m_callback();
+    }
+
+  private:
+    std::string m_name;
+    std::function<void()> m_callback;
   };
 
   class RestartServer : public Action

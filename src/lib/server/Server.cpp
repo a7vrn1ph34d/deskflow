@@ -10,9 +10,12 @@
 
 #include "base/IEventQueue.h"
 #include "base/Log.h"
+#include "common/Settings.h"
 #include "deskflow/AppUtil.h"
+#include "deskflow/ClipboardHistoryService.h"
 #include "deskflow/Computer.h"
 #include "deskflow/DeskflowException.h"
+#include "deskflow/KeyMap.h"
 #include "deskflow/IPlatformComputer.h"
 #include "deskflow/OptionTypes.h"
 #include "deskflow/PacketStreamFilter.h"
@@ -37,6 +40,27 @@
 
 using namespace deskflow::server;
 
+namespace {
+
+//! fork (clipboard history): the hotkey setting, in the config's keystroke
+//! syntax ("Shift+Super+v"); nullptr when unset or not understood
+IPlatformComputer::KeyInfo *parseClipboardHotkey(const QString &setting)
+{
+  std::string s = setting.trimmed().toStdString();
+  if (s.empty()) {
+    return nullptr;
+  }
+  KeyModifierMask mask = 0;
+  KeyID key = kKeyNone;
+  if (!deskflow::KeyMap::parseModifiers(s, mask) || !deskflow::KeyMap::parseKey(s, key) || key == kKeyNone) {
+    LOG_WARN("clipboard history hotkey \"%s\" not understood", qPrintable(setting));
+    return nullptr;
+  }
+  return IPlatformComputer::KeyInfo::alloc(key, mask, 0, 0);
+}
+
+} // namespace
+
 //
 // Server
 //
@@ -58,6 +82,8 @@ Server::Server(ServerConfig &config, PrimaryClient *primaryClient, deskflow::Com
 
   // fork (clipboard v2): items from clients go into the primary's clipboard
   m_clipboardHub.setLocalWriter([this](ClipboardItemPtr item) { m_primaryClient->sendClipboardItem(std::move(item), false); });
+  // fork (clipboard history): records the primary's copies, syncs with clients
+  m_clipboardHistory = std::make_unique<ClipboardHistoryService>(m_events, m_clipboardHub, primaryName);
 
   // clear clipboards
   for (auto &clipboard : m_clipboards) {
@@ -245,6 +271,15 @@ bool Server::setConfig(const ServerConfig &config)
     IPlatformComputer::KeyInfo *key = IPlatformComputer::KeyInfo::alloc(kKeyScrollLock, 0, 0, 0);
     InputFilter::Rule rule(new InputFilter::KeystrokeCondition(m_events, key));
     rule.adoptAction(new InputFilter::LockCursorToComputerAction(m_events), true);
+    m_inputFilter->addFilterRule(rule);
+  }
+
+  // fork (clipboard history): the history hotkey is caught here, so it works
+  // wherever the cursor is; the popup opens on that computer
+  if (auto *key = parseClipboardHotkey(Settings::value(Settings::Clipboard::HistoryHotkey).toString()); key != nullptr) {
+    LOG_INFO("clipboard history hotkey: %s", qPrintable(Settings::value(Settings::Clipboard::HistoryHotkey).toString()));
+    InputFilter::Rule rule(new InputFilter::KeystrokeCondition(m_events, key));
+    rule.adoptAction(new InputFilter::CallbackAction("clipboardHistory", [this] { showClipboardHistory(); }), true);
     m_inputFilter->addFilterRule(rule);
   }
 
@@ -1266,6 +1301,18 @@ void Server::onClipboardV2Client(BaseClientProxy *client)
   if (m_enableClipboard) {
     m_clipboardHub.sendCurrentTo(client);
   }
+}
+
+void Server::showClipboardHistory()
+{
+  if (m_active != m_primaryClient) {
+    if (auto *proxy = dynamic_cast<ClientProxy1_6 *>(m_active); proxy != nullptr && proxy->isClipboardV2()) {
+      LOG_INFO("clipboard history: the cursor is on \"%s\", showing the popup there", getName(m_active).c_str());
+      proxy->sendShowClipboardHistory();
+      return;
+    }
+  }
+  ClipboardHistoryService::showPopup();
 }
 
 void Server::onClipboardDataLost(BaseClientProxy *client)

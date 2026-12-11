@@ -30,6 +30,7 @@ class Computer;
 }
 class ServerProxy;
 class ClipboardDataLink;
+class ClipboardHistoryService;
 class IDataSocket;
 class ISocketFactory;
 namespace deskflow {
@@ -205,6 +206,8 @@ public:
   void setClipboardItem(ClipboardItemPtr item);
   //! fork (clipboard v3): open the clipboard data connection with \p token
   void startClipboardData(const std::string &token);
+  //! fork (clipboard history): presses Ctrl+V here (the GUI asked: clipPasteKey)
+  void pasteShortcut();
   //! fork (clipboard v3): the server just sent the item with \p hash on the
   //! data connection (kMsgDClipboardFence)
   void onClipboardFence(const std::string &hash);
@@ -267,6 +270,8 @@ private:
   bool m_sentClipboard[kClipboardEnd];
   bool m_clipboardV2 = false;        // fork: background clipboard sync with the server
   ClipboardHub m_clipboardHub{"client"}; // fork: clipboard v2
+  // fork (clipboard history); before the data link, so the link goes first
+  std::unique_ptr<ClipboardHistoryService> m_clipboardHistory;
   std::unique_ptr<ClipboardDataLink> m_clipboardData; // fork: clipboard v3 data connection
   std::string m_fenceHash;                // fork: item the next paste key waits for
   EventQueueTimer *m_fenceTimer = nullptr; // fork: set while a paste key waits

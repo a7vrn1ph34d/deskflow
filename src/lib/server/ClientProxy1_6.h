@@ -7,6 +7,7 @@
 #pragma once
 
 #include "deskflow/ClipboardChunk.h"
+#include "deskflow/ClipboardHistoryService.h"
 #include "deskflow/ClipboardSync.h"
 #include "server/ClientProxy1_5.h"
 
@@ -40,6 +41,9 @@ public:
   //! client's token; carries the clipboard from now on. Takes \p stream.
   //! False if \p token is not this client's.
   bool attachClipboardData(const std::string &token, deskflow::IStream *stream);
+  //! fork (clipboard history): the history hotkey was pressed while the
+  //! cursor was on this client
+  void sendShowClipboardHistory();
 
 protected:
   bool parseMessage(const uint8_t *code) override;
@@ -54,6 +58,7 @@ private:
   std::string m_clipboardToken;
   deskflow::IStream *m_clipboardStream = nullptr;
   std::unique_ptr<ClipboardSync> m_clipboardSync;
+  std::unique_ptr<ClipboardHistorySync> m_historySync;
 
   IEventQueue *m_events;
   std::string m_clipboardDataCached;

@@ -8,6 +8,7 @@
 
 #include "base/Log.h"
 #include "common/Constants.h"
+#include "deskflow/ClipboardHistoryService.h"
 
 #include <QLocalSocket>
 
@@ -19,6 +20,11 @@ CoreIpcServer::CoreIpcServer(QObject *parent) : IpcServer(parent, kCoreIpcName, 
 {
   assert(s_instance == nullptr);
   s_instance = this;
+}
+
+bool CoreIpcServer::exists()
+{
+  return s_instance != nullptr;
 }
 
 CoreIpcServer &CoreIpcServer::instance()
@@ -35,6 +41,11 @@ void CoreIpcServer::processCommand(QLocalSocket *clientSocket, const QString &co
     writeToClientSocket(clientSocket, QStringLiteral("ok"));
     broadcastCommand(QStringLiteral("bye"));
     Q_EMIT stopProcessRequested();
+    return;
+  }
+  // fork: clipboard history commands run in the core thread
+  if (command.startsWith(QStringLiteral("clip"))) {
+    ClipboardHistoryService::post(command, parts.mid(1).join('='));
     return;
   }
   LOG_WARN("core ipc server got unknown command: %s", command.toUtf8().constData());

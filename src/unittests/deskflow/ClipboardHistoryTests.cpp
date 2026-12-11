@@ -1,0 +1,257 @@
+/*
+ * Deskflow -- mouse and keyboard sharing utility
+ * SPDX-FileCopyrightText: (C) 2026 Deskflow fork (a7vrn1ph34d)
+ * SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception
+ */
+
+#include "ClipboardHistoryTests.h"
+
+#include "deskflow/ClipboardHistory.h"
+
+#include <QBuffer>
+#include <QImage>
+
+#include <string>
+#include <vector>
+
+namespace {
+
+ClipboardItemPtr text(const std::string &t, uint32_t flags = 0)
+{
+  ClipboardItem::Builder b;
+  b.add(deskflow::mime::kText, t);
+  return b.build(flags);
+}
+
+ClipboardItemPtr image(int w, int h, size_t padTo = 0)
+{
+  QImage img(w, h, QImage::Format_RGB32);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x)
+      img.setPixel(x, y, qRgb((x * 7 + y) & 0xff, (x * y) & 0xff, (y * 3) & 0xff));
+  QByteArray png;
+  QBuffer buffer(&png);
+  buffer.open(QIODevice::WriteOnly);
+  img.save(&buffer, "PNG");
+  std::string data(png.constData(), static_cast<size_t>(png.size()));
+  if (data.size() < padTo)
+    data.append(padTo - data.size(), '\0'); // trailing bytes after IEND still decode
+  ClipboardItem::Builder b;
+  b.add(deskflow::mime::kPng, data);
+  return b.build(0);
+}
+
+std::vector<std::string> titles(const ClipboardHistory &h)
+{
+  std::vector<std::string> out;
+  for (const auto &e : h.entries())
+    out.push_back(e.displayTitle());
+  return out;
+}
+
+//! Two computers' histories and the messages between them
+struct Pair
+{
+  QTemporaryDir dirA;
+  QTemporaryDir dirB;
+  ClipboardHistory a{"m2"};
+  ClipboardHistory b{"linux"};
+  std::vector<QByteArray> aToB;
+  std::vector<QByteArray> bToA;
+  bool connected = false;
+
+  Pair()
+  {
+    QVERIFY(a.open(dirA.path()));
+    QVERIFY(b.open(dirB.path()));
+    a.setChangeCallback([this](const QByteArray &c) {
+      if (connected)
+        aToB.push_back(c);
+    });
+    b.setChangeCallback([this](const QByteArray &c) {
+      if (connected)
+        bToA.push_back(c);
+    });
+  }
+  void connect()
+  {
+    connected = true;
+    for (auto &c : a.changesSince(b.seen()))
+      aToB.push_back(c);
+    for (auto &c : b.changesSince(a.seen()))
+      bToA.push_back(c);
+    deliver();
+  }
+  void deliver()
+  {
+    while (!aToB.empty() || !bToA.empty()) {
+      auto toB = std::move(aToB);
+      auto toA = std::move(bToA);
+      aToB.clear();
+      bToA.clear();
+      for (const auto &c : toB)
+        QVERIFY(b.applyChange(c));
+      for (const auto &c : toA)
+        QVERIFY(a.applyChange(c));
+    }
+  }
+};
+
+} // namespace
+
+void ClipboardHistoryTests::initTestCase()
+{
+  m_log.setFilter(LogLevel::Level::Info);
+}
+
+void ClipboardHistoryTests::copiesAreRecordedAndMerged()
+{
+  QTemporaryDir dir;
+  ClipboardHistory h("m2");
+  QVERIFY(h.open(dir.path()));
+  h.recordCopy(text("one"), 1000);
+  h.recordCopy(text("two"), 2000);
+  h.recordCopy(text("one"), 3000); // again: back on top, two copies
+  QCOMPARE(titles(h), (std::vector<std::string>{"one", "two"}));
+  const auto one = h.entries().front();
+  QCOMPARE(one.copies, 2);
+  QCOMPARE(one.firstCopied, int64_t{1000});
+  QCOMPARE(one.lastCopied, int64_t{3000});
+  QCOMPARE(one.sources, (std::vector<std::string>{"m2"}));
+  QVERIFY(one.hasContent);
+  QCOMPARE(h.content(one.id)->serialize(), text("one")->serialize());
+}
+
+void ClipboardHistoryTests::hiddenItemsAreNotRecorded()
+{
+  QTemporaryDir dir;
+  ClipboardHistory h("m2");
+  QVERIFY(h.open(dir.path()));
+  h.setIgnorePattern("^homelab-selftest-");
+  h.recordCopy(text("secret", ClipboardItem::kConcealed), 1);
+  h.recordCopy(text("dictation", ClipboardItem::kTransient), 2);
+  h.recordCopy(text("homelab-selftest-123"), 3);
+  h.recordCopy(text("  \n "), 4);
+  QVERIFY(h.entries().empty());
+}
+
+void ClipboardHistoryTests::limitKeepsPinned()
+{
+  QTemporaryDir dir;
+  ClipboardHistory h("m2");
+  QVERIFY(h.open(dir.path()));
+  h.setLimit(2);
+  h.recordCopy(text("pinned"), 1);
+  QVERIFY(h.setPinned(ClipboardHistory::hexId(*text("pinned")), true, 2));
+  h.recordCopy(text("a"), 3);
+  h.recordCopy(text("b"), 4);
+  h.recordCopy(text("c"), 5);
+  QCOMPARE(titles(h), (std::vector<std::string>{"pinned", "c", "b"}));
+}
+
+void ClipboardHistoryTests::reopenKeepsEverything()
+{
+  QTemporaryDir dir;
+  std::string machine;
+  {
+    ClipboardHistory h("m2");
+    QVERIFY(h.open(dir.path()));
+    h.recordCopy(text("kept"), 10);
+    machine = h.machineId();
+  }
+  ClipboardHistory h("m2");
+  QVERIFY(h.open(dir.path()));
+  QCOMPARE(h.machineId(), machine);
+  QCOMPARE(titles(h), (std::vector<std::string>{"kept"}));
+  h.recordCopy(text("next"), 20);
+  QCOMPARE(h.seen().value(QString::fromStdString(machine)).toInteger(), qint64{2});
+}
+
+void ClipboardHistoryTests::peersCatchUpOnConnect()
+{
+  Pair p;
+  // copied on each computer while apart
+  p.a.recordCopy(text("on m2"), 1000);
+  p.b.recordCopy(text("on linux"), 2000);
+  p.a.recordCopy(text("both"), 3000);
+  p.b.recordCopy(text("both"), 4000);
+  p.connect();
+  QCOMPARE(titles(p.a), (std::vector<std::string>{"both", "on linux", "on m2"}));
+  QCOMPARE(titles(p.b), titles(p.a));
+  const auto both = p.a.entries().front();
+  QCOMPARE(both.lastCopied, int64_t{4000});
+  QCOMPARE(both.firstCopied, int64_t{3000});
+  QCOMPARE(both.sources.size(), size_t{2});
+  // small items come with their content: choosable offline
+  QVERIFY(p.b.entries().back().hasContent);
+
+  // a second connect sends nothing new
+  p.connected = false;
+  QVERIFY(p.a.changesSince(p.b.seen()).empty());
+  QVERIFY(p.b.changesSince(p.a.seen()).empty());
+
+  // while connected, changes go across as they happen
+  p.connected = true;
+  p.b.recordCopy(text("live"), 5000);
+  p.deliver();
+  QCOMPARE(titles(p.a).front(), std::string("live"));
+}
+
+void ClipboardHistoryTests::deleteAndPinMadeApartReachThePeer()
+{
+  Pair p;
+  p.a.recordCopy(text("old one"), 1000);
+  p.a.recordCopy(text("old two"), 2000);
+  p.connect();
+  QCOMPARE(titles(p.b).size(), size_t{2});
+
+  p.connected = false;
+  const auto one = ClipboardHistory::hexId(*text("old one"));
+  const auto two = ClipboardHistory::hexId(*text("old two"));
+  QVERIFY(p.b.remove(one, 3000));
+  QVERIFY(p.a.setPinned(two, true, 3500));
+  QVERIFY(p.a.setCustomTitle(two, "renamed", 3600));
+  p.connect();
+  QCOMPARE(titles(p.a), (std::vector<std::string>{"renamed"}));
+  QCOMPARE(titles(p.b), (std::vector<std::string>{"renamed"}));
+  QVERIFY(p.b.entries().front().pinned);
+
+  // copied again after the delete: back
+  p.a.recordCopy(text("old one"), 4000);
+  p.deliver();
+  QCOMPARE(titles(p.b), (std::vector<std::string>{"renamed", "old one"}));
+}
+
+void ClipboardHistoryTests::largeContentStaysBehind()
+{
+  Pair p;
+  const auto big = image(64, 64, ClipboardHistory::kInlineContentBytes + 1);
+  p.a.recordCopy(big, 1000);
+  p.connect();
+  const auto e = p.b.entries().front();
+  QVERIFY(!e.hasContent);
+  QVERIFY(!e.thumb.empty());
+  // the item itself arrives as the current clipboard: kept from then on
+  p.b.storeContent(big);
+  QVERIFY(p.b.entries().front().hasContent);
+}
+
+void ClipboardHistoryTests::titlesAndThumbnails()
+{
+  ClipboardItem::Builder files;
+  files.add("text/uri-list", "file:///home/simon/a%20b.txt\r\nfile:///tmp/c.png\r\n");
+  QCOMPARE(ClipboardHistory::titleFor(*files.build(0)), std::string("file:///home/simon/a b.txt\nfile:///tmp/c.png"));
+  ClipboardItem::Builder html;
+  html.add(deskflow::mime::kHtml, "<b>bold</b> text");
+  QCOMPARE(ClipboardHistory::titleFor(*html.build(0)), std::string("bold text"));
+
+  const auto thumb = ClipboardHistory::thumbnailFor(*image(1200, 900));
+  QVERIFY(!thumb.empty());
+  QVERIFY(thumb.size() <= ClipboardHistory::kThumbBytes);
+  QImage decoded;
+  QVERIFY(decoded.loadFromData(reinterpret_cast<const uchar *>(thumb.data()), static_cast<int>(thumb.size())));
+  QVERIFY(std::max(decoded.width(), decoded.height()) <= ClipboardHistory::kThumbSide);
+  QVERIFY(ClipboardHistory::thumbnailFor(*text("no image")).empty());
+}
+
+QTEST_MAIN(ClipboardHistoryTests)

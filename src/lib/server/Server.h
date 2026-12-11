@@ -21,6 +21,7 @@
 
 #include <climits>
 #include <map>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -35,6 +36,7 @@ class IStream;
 class IEventQueue;
 class Thread;
 class ClientListener;
+class ClipboardHistoryService;
 
 //! Deskflow server
 /*!
@@ -211,6 +213,15 @@ public:
   //! fork (clipboard v2): \p client's clipboard sync is up (v3: its
   //! clipboard data connection connected)
   void onClipboardV2Client(BaseClientProxy *client);
+
+  //! fork (clipboard history): this computer's history and its sync
+  ClipboardHistoryService *clipboardHistory()
+  {
+    return m_clipboardHistory.get();
+  }
+  //! fork (clipboard history): the history hotkey: opens the popup on the
+  //! computer the cursor is on
+  void showClipboardHistory();
 
   //! fork (clipboard v3): \p client's clipboard data connection went away;
   //! it reconnects on its own
@@ -448,6 +459,8 @@ private:
 
   // fork (clipboard v2): the current clipboard item, shared by all v2 computers
   ClipboardHub m_clipboardHub{"server"};
+  // fork (clipboard history); after the hub, so it goes first
+  std::unique_ptr<ClipboardHistoryService> m_clipboardHistory;
   bool hasLegacyClipboardClient() const;
 
   // used in hello message sent to the client

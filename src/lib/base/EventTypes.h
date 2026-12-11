@@ -247,6 +247,10 @@ enum class EventTypes : uint32_t
   /// object is a ClipboardItemEventData (deskflow/ClipboardSync.h).
   ClipboardItemReady,
 
+  /// fork (clipboard history): the GUI sent clipboard history commands
+  /// (ClipboardHistoryService::post), waiting in the service's queue
+  ClipboardHistoryCommand,
+
   /// Start libei
   EIConnected,
 

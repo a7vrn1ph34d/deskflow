@@ -121,6 +121,10 @@ bool ClientProxy1_6::attachClipboardData(const std::string &token, deskflow::ISt
 
   LOG_INFO("client \"%s\" clipboard data connection is up (best effort)", getName().c_str());
   getServer()->onClipboardV2Client(this);
+  if (auto *history = getServer()->clipboardHistory(); history != nullptr) {
+    m_historySync = std::make_unique<ClipboardHistorySync>(stream, *history, getName());
+    history->addPeer(m_historySync.get());
+  }
   if (stream->isReady()) {
     m_events->addEvent(Event(StreamInputReady, target));
   }
@@ -131,7 +135,17 @@ void ClientProxy1_6::handleClipboardData()
 {
   uint8_t code[4];
   while (m_clipboardStream != nullptr && m_clipboardStream->getSize() >= 4) {
-    if (m_clipboardStream->read(code, 4) != 4 || !m_clipboardSync->handleMessage(code)) {
+    if (m_clipboardStream->read(code, 4) != 4) {
+      return;
+    }
+    if (m_historySync && ClipboardHistorySync::isHistoryMessage(code)) {
+      if (!m_historySync->handleMessage(code)) {
+        detachClipboardData("bad history message");
+        return;
+      }
+      continue;
+    }
+    if (!m_clipboardSync->handleMessage(code)) {
       LOG_WARN(
           "unexpected message on the clipboard data connection of \"%s\": %c%c%c%c", getName().c_str(), code[0],
           code[1], code[2], code[3]
@@ -140,6 +154,11 @@ void ClientProxy1_6::handleClipboardData()
       return;
     }
   }
+}
+
+void ClientProxy1_6::sendShowClipboardHistory()
+{
+  ProtocolUtil::writef(getStream(), kMsgDClipboardShowHistory);
 }
 
 void ClientProxy1_6::detachClipboardData(const char *why)
@@ -158,6 +177,7 @@ void ClientProxy1_6::detachClipboardData(const char *why)
     LOG_INFO("diag: client \"%s\" clipboard data connection %s", getName().c_str(), why);
     getServer()->onClipboardDataLost(this);
   }
+  m_historySync.reset();
   m_clipboardSync.reset();
   m_clipboardStream->close();
   delete m_clipboardStream;

@@ -30,6 +30,14 @@ create_test(
 )
 
 create_test(
+  NAME ClipboardHistoryTests
+  DEPENDS app
+  LIBS arch base io ${extra_libs}
+  SOURCE ClipboardHistoryTests.cpp
+  WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/src/lib/deskflow"
+)
+
+create_test(
   NAME ClipboardHubTests
   DEPENDS app
   LIBS arch base io ${extra_libs}

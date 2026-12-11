@@ -64,6 +64,9 @@ public:
   void onLocalItem(ClipboardItemPtr item);
   //! An item received from \p peer
   void onPeerItem(PeerId peer, ClipboardItemPtr item);
+  //! An item chosen from the history: written into this computer's
+  //! clipboard, shared, and recorded as a copy made now
+  void restore(ClipboardItemPtr item);
   //! Send the current item to \p peer (it just connected), flagged
   //! ClipboardItem::kOnConnect: both ends do this and each keeps whichever
   //! item was copied last, so a copy made while apart is not overwritten

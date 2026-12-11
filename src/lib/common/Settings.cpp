@@ -343,6 +343,15 @@ QVariant Settings::defaultValue(const QString &key)
   if (key == Core::Port)
     return 24800;
 
+  if (key == Clipboard::HistorySize)
+    return 200;
+
+  if (key == Clipboard::SearchMode)
+    return QStringLiteral("fuzzy");
+
+  if (key == Clipboard::PopupSize)
+    return QSize(450, 720);
+
   if (key == Core::ProcessMode) {
 #ifdef Q_OS_WIN
     if (!Settings::isPortableMode())

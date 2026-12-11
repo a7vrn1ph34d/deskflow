@@ -13,6 +13,7 @@
 #include "client/Client.h"
 #include "deskflow/Clipboard.h"
 #include "deskflow/ClipboardChunk.h"
+#include "deskflow/ClipboardHistoryService.h"
 #include "deskflow/ClipboardSync.h"
 #include "deskflow/DeskflowException.h"
 #include "deskflow/OptionTypes.h"
@@ -205,6 +206,11 @@ bool ServerProxy::handleClipboardV2Message(const uint8_t *code)
       return false;
     }
     m_client->onClipboardFence(hash);
+    return true;
+  }
+  if (memcmp(code, kMsgDClipboardShowHistory, 4) == 0) {
+    // the history hotkey was pressed with the cursor here
+    ClipboardHistoryService::showPopup();
     return true;
   }
   if (ClipboardSync::isV2Message(code)) {

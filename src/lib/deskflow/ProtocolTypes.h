@@ -990,6 +990,17 @@ extern const char *const kClipboardDataHelloPrefix;
 extern const char *const kMsgDClipboardFence;
 
 /**
+ * @brief Show the clipboard history here (fork-only, clipboard v4)
+ *
+ * **Direction**: server to client, on the input connection
+ * **Format**: `"DCLS"`
+ *
+ * The server caught the history hotkey while the cursor was on this client:
+ * the history popup opens on the computer the cursor is on.
+ */
+extern const char *const kMsgDClipboardShowHistory;
+
+/**
  * @brief New clipboard item (fork-only, clipboard v2)
  *
  * **Format**: `"DCLO%4i%4i%4i%s%4i%4i"` -- $1 sequence, $2 ClipboardItem flags,

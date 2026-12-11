@@ -7,6 +7,7 @@
 #pragma once
 
 #include "deskflow/ClipboardItem.h"
+#include "deskflow/ClipboardHistoryService.h"
 #include "deskflow/ClipboardSync.h"
 #include "net/NetworkAddress.h"
 
@@ -44,6 +45,7 @@ public:
     std::function<void()> onDown;                 //!< it stopped (reconnecting)
     std::function<size_t()> maxBytes;             //!< largest item accepted
     std::function<void(IDataSocket *)> prepareSocket; //!< e.g. bind to an interface
+    ClipboardHistoryService *history = nullptr;       //!< synced while the link is up
   };
 
   ClipboardDataLink(
@@ -83,6 +85,7 @@ private:
   deskflow::IStream *m_stream = nullptr;
   bool m_helloDone = false;
   std::unique_ptr<ClipboardSync> m_sync;
+  std::unique_ptr<ClipboardHistorySync> m_historySync;
   EventQueueTimer *m_retryTimer = nullptr;
   int m_failures = 0;
 };

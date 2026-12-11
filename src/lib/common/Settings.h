@@ -58,6 +58,19 @@ public:
     inline static const auto XdpClipboardRetried = QStringLiteral("client/xdpClipboardRetried");
     inline static const auto XdpRestoreToken = QStringLiteral("client/xdpRestoreToken");
   };
+  // fork: clipboard history (deskflow/ClipboardHistory.h)
+  struct Clipboard
+  {
+    inline static const auto HistorySize = QStringLiteral("clipboard/historySize");
+    inline static const auto IgnorePattern = QStringLiteral("clipboard/ignorePattern");
+    //! in the server config's keystroke syntax, e.g. "Shift+Super+v" (Super is
+    //! ⌘ on macOS); empty = no hotkey (until the switch from Maccy)
+    inline static const auto HistoryHotkey = QStringLiteral("clipboard/historyHotkey");
+    inline static const auto PasteByDefault = QStringLiteral("clipboard/pasteByDefault");
+    //! exact, fuzzy, regexp or mixed (Maccy's search modes)
+    inline static const auto SearchMode = QStringLiteral("clipboard/searchMode");
+    inline static const auto PopupSize = QStringLiteral("clipboard/popupSize");
+  };
   struct Core
   {
     inline static const auto CoreMode = QStringLiteral("core/coreMode");
@@ -277,6 +290,7 @@ private:
   // clang-format off
   inline static const QStringList m_validGroup = {
       QStringLiteral("client")
+    , QStringLiteral("clipboard")
     , QStringLiteral("core")
     , QStringLiteral("daemon")
     , QStringLiteral("gui")
@@ -357,11 +371,18 @@ private:
     , Server::SwitchDelay
     , Server::SwitchDoubleTap
     , Server::Win32KeepForeground
+    , Clipboard::HistorySize
+    , Clipboard::IgnorePattern
+    , Clipboard::HistoryHotkey
+    , Clipboard::PasteByDefault
+    , Clipboard::SearchMode
+    , Clipboard::PopupSize
   };
 
   // When checking the default values this list contains the ones that default to false.
   inline static const QStringList m_defaultFalseValues = {
-      Gui::Autohide
+      Clipboard::PasteByDefault
+    , Gui::Autohide
     , Gui::AutoStartCore
     , Gui::ShownFirstConnectedMessage
     , Gui::ShownServerFirstStartMessage

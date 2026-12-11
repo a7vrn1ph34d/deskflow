@@ -38,6 +38,10 @@ add_library(${lib_name} STATIC ${PLATFORM_CODE}
   Clipboard.h
   ClipboardChunk.cpp
   ClipboardChunk.h
+  ClipboardHistory.cpp
+  ClipboardHistory.h
+  ClipboardHistoryService.cpp
+  ClipboardHistoryService.h
   ClipboardHub.cpp
   ClipboardHub.h
   ClipboardItem.cpp
@@ -100,6 +104,8 @@ target_link_libraries(${lib_name}
   PUBLIC
     common
     Qt6::Network
+    Qt6::Gui
+    Qt6::Sql
   PRIVATE
     platform
 )

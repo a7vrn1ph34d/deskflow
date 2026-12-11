@@ -52,7 +52,9 @@ public:
   //! bytes) was a prototype that never shipped. Both ends use background sync
   //! only when their versions are equal; otherwise they keep the old
   //! clipboard protocol (the payloads differ, the message framing does not).
-  static constexpr uint16_t kVersion = 3; // 3: separate data connection, copy time, paste fence
+  // 3: separate data connection, copy time, paste fence; 4: history sync
+  // (ClipboardHistorySync) and DCLS
+  static constexpr uint16_t kVersion = 4;
   //! Longest a paste key waits for its item (kMsgDClipboardFence)
   static constexpr int kFenceMs = 1000;
 

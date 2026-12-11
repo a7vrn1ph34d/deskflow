@@ -12,6 +12,7 @@
 #include "base/IEventQueue.h"
 #include "base/Log.h"
 #include "client/ClipboardDataLink.h"
+#include "deskflow/ClipboardHistoryService.h"
 #include "client/ServerProxy.h"
 #include "client/ServerProxy1_7.h"
 #include "client/ServerProxy1_8.h"
@@ -81,6 +82,10 @@ Client::Client(
   m_events->addHandler(EventTypes::ClipboardItemReady, getEventTarget(), [this](const auto &e) {
     handleClipboardItemReady(e);
   });
+
+  // fork (clipboard history): records copies made here, syncs with the server
+  m_clipboardHistory = std::make_unique<ClipboardHistoryService>(m_events, m_clipboardHub, m_name);
+  m_clipboardHistory->setPasteKey([this] { pasteShortcut(); });
 }
 
 Client::~Client()
@@ -299,6 +304,7 @@ void Client::startClipboardData(const std::string &token)
   callbacks.onDown = [this]() { m_clipboardHub.removePeer(m_clipboardData.get()); };
   callbacks.maxBytes = [this]() { return getMaximumClipboardReceiveSizeBytes(); };
   callbacks.prepareSocket = [this](IDataSocket *socket) { bindNetworkInterface(socket); };
+  callbacks.history = m_clipboardHistory.get();
 
   if (m_clipboardData) {
     m_clipboardHub.removePeer(m_clipboardData.get());
@@ -306,6 +312,20 @@ void Client::startClipboardData(const std::string &token)
   m_clipboardData = std::make_unique<ClipboardDataLink>(
       m_events, m_socketFactory, m_useSecureNetwork, m_serverAddress, token, m_name, std::move(callbacks)
   );
+}
+
+void Client::pasteShortcut()
+{
+  // the GUI asks once every modifier is up (its popup sees the releases).
+  // Buttons are macOS key codes + 1: the uhid keyboard goes by position
+  // (Control, V); the other key paths use the key ids
+  constexpr KeyButton kControlButton = 0x3B + 1;
+  constexpr KeyButton kVButton = 0x09 + 1;
+  LOG_INFO("clipboard history: pressing Ctrl+V");
+  m_computer->keyDown(kKeyControl_L, 0, kControlButton, "");
+  m_computer->keyDown('v', KeyModifierControl, kVButton, "");
+  m_computer->keyUp('v', KeyModifierControl, kVButton);
+  m_computer->keyUp(kKeyControl_L, KeyModifierControl, kControlButton);
 }
 
 void Client::handleClipboardItemReady(const Event &event)

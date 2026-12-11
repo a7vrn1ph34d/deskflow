@@ -12,6 +12,9 @@
 
 void ipcSendToClient(const QString &command, const QString &args)
 {
+  if (!deskflow::core::ipc::CoreIpcServer::exists()) {
+    return;
+  }
   // Queued because callers may not be on the main thread,
   // and QLocalSocket can only be written to from its owning thread.
   auto &server = deskflow::core::ipc::CoreIpcServer::instance();
