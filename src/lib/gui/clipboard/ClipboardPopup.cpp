@@ -15,12 +15,15 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QDateTime>
+#include <QEnterEvent>
+#include <QFrame>
 #include <QGuiApplication>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMouseEvent>
 #include <QLocale>
 #include <QMessageBox>
 #include <QPainter>
@@ -29,14 +32,22 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <functional>
+
 namespace deskflow::gui::clipboard {
 
 namespace {
 
-constexpr int kRowHeight = 24;
+// Maccy's metrics (Popup.swift, ListItemView.swift, SearchFieldView.swift;
+// the row height and corner radius are in PopupWindow): the list is inset by
+// 5, text by 10 from the row's edges, thumbnails at most 340 x 40 with 5 above
+// and below, the search field 23 high
 constexpr int kImageMaxHeight = 40;
 constexpr int kImageMaxWidth = 340;
-constexpr int kPadding = 8;
+constexpr int kImagePadding = 5;
+constexpr int kPadding = 10;
+constexpr int kInset = 5;
+constexpr int kSearchHeight = 23;
 constexpr int kShownTitleChars = 500;
 constexpr int kSearchDelayMs = 200;
 constexpr int kPasteTimeoutMs = 3000;
@@ -88,6 +99,116 @@ QString when(qint64 ms)
   return QLocale().toString(QDateTime::fromMSecsSinceEpoch(ms), QLocale::ShortFormat);
 }
 
+//! ListItemView: the selection is the accent colour at 80%, rounded
+void paintSelection(QPainter *p, const QRect &r, const QPalette &palette)
+{
+  QColor accent = palette.color(QPalette::Highlight);
+  accent.setAlphaF(0.8f);
+  p->save();
+  p->setRenderHint(QPainter::Antialiasing);
+  p->setPen(Qt::NoPen);
+  p->setBrush(accent);
+  p->drawRoundedRect(r, popup::cornerRadius(), popup::cornerRadius());
+  p->restore();
+}
+
+//! SearchFieldView: a rounded field filled with 10% of the text colour, a
+//! magnifying glass on the left
+class SearchBox : public QWidget
+{
+public:
+  SearchBox(QLineEdit *edit, QWidget *parent) : QWidget(parent)
+  {
+    setFixedHeight(kSearchHeight);
+    auto *layout = new QHBoxLayout(this);
+    layout->setContentsMargins(5 + 11 + 4, 0, 5, 0);
+    layout->addWidget(edit);
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    QColor fill = palette().color(QPalette::Text);
+    fill.setAlphaF(0.1f);
+    p.setPen(Qt::NoPen);
+    p.setBrush(fill);
+    p.drawRoundedRect(rect(), popup::cornerRadius(), popup::cornerRadius());
+    // the magnifying glass, 11 x 11, at 80%
+    QColor glass = palette().color(QPalette::Text);
+    glass.setAlphaF(0.8f);
+    QPen pen(glass, 1.4);
+    pen.setCapStyle(Qt::RoundCap);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+    const QRectF box(5, (height() - 11) / 2.0, 11, 11);
+    const QRectF lens(box.left(), box.top(), 8, 8);
+    p.drawEllipse(lens);
+    p.drawLine(QPointF(lens.right() - 1, lens.bottom() - 1), box.bottomRight());
+  }
+};
+
+} // namespace
+
+//! FooterItemView: a row of the footer, with its shortcut on the right
+class FooterRow : public QWidget
+{
+public:
+  FooterRow(std::function<void()> action, QWidget *parent) : QWidget(parent), m_action(std::move(action))
+  {
+    setFixedHeight(popup::rowHeight());
+    setAttribute(Qt::WA_Hover, true);
+  }
+
+  void set(const QString &title, const QString &shortcut)
+  {
+    m_title = title;
+    m_shortcut = shortcut;
+    update();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *) override
+  {
+    QPainter p(this);
+    const bool selected = underMouse();
+    if (selected)
+      paintSelection(&p, rect(), palette());
+    const QColor text = selected ? QColor(Qt::white) : palette().color(QPalette::Text);
+    QColor dim = text;
+    dim.setAlphaF(0.7f);
+    const QRect inner = rect().adjusted(kPadding, 0, -kPadding, 0);
+    p.setPen(dim);
+    p.drawText(inner, Qt::AlignVCenter | Qt::AlignRight, m_shortcut);
+    p.setPen(text);
+    p.drawText(inner, Qt::AlignVCenter | Qt::AlignLeft, m_title);
+  }
+
+  void mouseReleaseEvent(QMouseEvent *event) override
+  {
+    if (rect().contains(event->position().toPoint()) && m_action)
+      m_action();
+  }
+
+  void enterEvent(QEnterEvent *) override
+  {
+    update();
+  }
+
+  void leaveEvent(QEvent *) override
+  {
+    update();
+  }
+
+private:
+  std::function<void()> m_action;
+  QString m_title;
+  QString m_shortcut;
+};
+
+namespace {
+
 class RowDelegate : public QStyledItemDelegate
 {
 public:
@@ -100,9 +221,9 @@ public:
     const auto *e = entry(index);
     if (e != nullptr && e->isImage()) {
       const auto size = e->thumb.size().scaled(kImageMaxWidth, kImageMaxHeight, Qt::KeepAspectRatio);
-      return {option.rect.width(), std::min(size.height(), e->thumb.height()) + 8};
+      return {option.rect.width(), std::min(size.height(), e->thumb.height()) + 2 * kImagePadding};
     }
-    return {option.rect.width(), kRowHeight};
+    return {option.rect.width(), popup::rowHeight()};
   }
 
   void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override
@@ -112,17 +233,13 @@ public:
       return;
     p->save();
     const bool selected = (option.state & QStyle::State_Selected) != 0;
-    QRect r = option.rect.adjusted(4, 1, -4, -1);
-    if (selected) {
-      QColor accent = option.palette.color(QPalette::Highlight);
-      accent.setAlphaF(0.8f);
-      p->setRenderHint(QPainter::Antialiasing);
-      p->setPen(Qt::NoPen);
-      p->setBrush(accent);
-      p->drawRoundedRect(r, 5, 5);
-    }
+    const QRect r = option.rect;
+    if (selected)
+      paintSelection(p, r, option.palette);
     const QColor text = selected ? QColor(Qt::white) : option.palette.color(QPalette::Text);
-    const QColor dim = selected ? QColor(255, 255, 255, 200) : option.palette.color(QPalette::PlaceholderText);
+    // KeyboardShortcutView: the shortcut at 70% of the text's opacity
+    QColor dim = text;
+    dim.setAlphaF(0.7f);
 
     // the shortcut hint on the right
     const auto hint = index.data(RoleHint).toString();
@@ -211,18 +328,22 @@ ClipboardPopup::ClipboardPopup(HistoryModel *model, QWidget *parent)
       m_search(new QLineEdit(this)),
       m_list(new QListWidget(this)),
       m_preview(new QLabel(this)),
-      m_footer(new QLabel(this)),
+      m_header(new QWidget(this)),
+      m_footer(new QWidget(this)),
+      m_clearRow(nullptr),
+      m_settingsRow(nullptr),
       m_searchTimer(new QTimer(this)),
       m_pasteTimeout(new QTimer(this))
 {
   setWindowTitle(tr("Clipboard history"));
   setAttribute(Qt::WA_DeleteOnClose, false);
-  popup::prepare(this);
 
-  m_search->setPlaceholderText(tr("Type to search…"));
-  m_search->setClearButtonEnabled(false);
+  m_search->setPlaceholderText(tr("Type to search..."));
+  m_search->setClearButtonEnabled(true);
   m_search->installEventFilter(this);
   m_search->setFrame(false);
+  m_search->setAttribute(Qt::WA_MacShowFocusRect, false);
+  m_search->setStyleSheet(QStringLiteral("QLineEdit { background: transparent; border: none; }"));
 
   m_list->setItemDelegate(new RowDelegate(m_model, m_list));
   m_list->setFrameShape(QFrame::NoFrame);
@@ -240,33 +361,65 @@ ClipboardPopup::ClipboardPopup(HistoryModel *model, QWidget *parent)
   m_preview->setMargin(kPadding);
   m_preview->hide();
 
-  m_footer->setText(
-#ifdef Q_OS_MACOS
-      tr("↩ copy · ⌥↩ paste · ⌥⇧↩ plain · ⌥⌫ delete · ⌥P pin · ⌃Space preview · ⌘, settings")
-#else
-      // same words as the row hints: Alt+ and Ctrl+, not the Mac signs
-      tr("Enter copy · Alt+Enter paste · Alt+Shift+Enter plain · Alt+Backspace delete · Alt+P pin · "
-         "Ctrl+Space preview · Ctrl+, settings")
-#endif
+  // HeaderView + ListHeaderView: the name, then the search field
+  auto *title = new QLabel(QStringLiteral("Deskflow"), m_header);
+  title->setForegroundRole(QPalette::PlaceholderText);
+  auto *header = new QHBoxLayout(m_header);
+  header->setContentsMargins(10 + kInset + 5, kInset, 10 + kInset, 0);
+  header->setSpacing(8);
+  header->addWidget(title);
+  header->addWidget(new SearchBox(m_search, m_header), 1);
+
+  // FooterView: a divider, then rows; "Clear all" in place of "Clear" while ⇧ is down
+  m_clearRow = new FooterRow([this] { clear(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier); }, m_footer);
+  m_settingsRow = new FooterRow(
+      [this] {
+        dismiss();
+        Q_EMIT openSettings();
+      },
+      m_footer
   );
-  m_footer->setForegroundRole(QPalette::PlaceholderText);
-  auto font = m_footer->font();
-  font.setPointSizeF(font.pointSizeF() * 0.85);
-  m_footer->setFont(font);
-  m_footer->setMargin(4);
-  m_footer->setWordWrap(true);
+#ifdef Q_OS_MACOS
+  m_settingsRow->set(tr("Settings…"), QStringLiteral("⌘,"));
+#else
+  m_settingsRow->set(tr("Settings…"), QStringLiteral("Ctrl+,"));
+#endif
+  auto *divider = new QFrame(m_footer);
+  divider->setFrameShape(QFrame::HLine);
+  divider->setFrameShadow(QFrame::Plain);
+  divider->setForegroundRole(QPalette::Mid);
+  auto *footer = new QVBoxLayout(m_footer);
+  footer->setContentsMargins(0, 0, 0, kInset);
+  footer->setSpacing(0);
+  auto *dividerRow = new QHBoxLayout;
+  dividerRow->setContentsMargins(6, 0, 6, 6);
+  dividerRow->addWidget(divider);
+  footer->addLayout(dividerRow);
+  footer->addWidget(m_clearRow);
+  footer->addWidget(m_settingsRow);
 
   auto *column = new QVBoxLayout;
   column->setContentsMargins(0, 0, 0, 0);
-  column->setSpacing(0);
-  column->addWidget(m_search);
-  column->addWidget(m_list, 1);
-  column->addWidget(m_footer);
+  column->setSpacing(kInset);
+  column->addWidget(m_header);
+  auto *body = new QVBoxLayout;
+  body->setContentsMargins(kInset, 0, kInset, 0);
+  body->setSpacing(0);
+  body->addWidget(m_list, 1);
+  body->addWidget(m_footer);
+  column->addLayout(body, 1);
   auto *row = new QHBoxLayout(this);
-  row->setContentsMargins(4, 4, 4, 4);
+  row->setContentsMargins(0, 0, 0, 0);
   row->setSpacing(4);
   row->addLayout(column, 1);
   row->addWidget(m_preview);
+
+  if (popup::hasNativeBackground()) {
+    // the panel's glass or vibrancy shows through
+    m_list->setStyleSheet(QStringLiteral("QListWidget { background: transparent; }"));
+    m_list->viewport()->setAutoFillBackground(false);
+  }
+  updateHints({});
 
   m_searchTimer->setSingleShot(true);
   m_searchTimer->setInterval(kSearchDelayMs);
@@ -296,6 +449,9 @@ ClipboardPopup::ClipboardPopup(HistoryModel *model, QWidget *parent)
       tryLinuxPaste();
     }
   });
+
+  // last: the window is made from the widget as it is now
+  popup::prepare(this, [this] { dismiss(); });
 }
 
 ClipboardPopup::~ClipboardPopup() = default;
@@ -319,7 +475,6 @@ void ClipboardPopup::open()
   m_previewOn = false;
   m_preview->hide();
   rebuild();
-  popup::place(this, true);
   popup::show(this);
   m_search->setFocus();
 }
@@ -328,7 +483,7 @@ void ClipboardPopup::dismiss()
 {
   if (!isVisible())
     return;
-  hide();
+  popup::hide(this);
   m_search->clear();
   m_previewOn = false;
   m_preview->hide();
@@ -405,6 +560,18 @@ void ClipboardPopup::updateHints(Qt::KeyboardModifiers modifiers)
 #else
   const QString prefix = alt ? (shift ? QStringLiteral("Alt+Shift+") : QStringLiteral("Alt+")) : kCommandSign;
 #endif
+  // FooterView: "Clear all" while ⇧ is down too
+#ifdef Q_OS_MACOS
+  if (shift)
+    m_clearRow->set(tr("Clear all"), QStringLiteral("⌥⇧⌘⌫"));
+  else
+    m_clearRow->set(tr("Clear"), QStringLiteral("⌥⌘⌫"));
+#else
+  if (shift)
+    m_clearRow->set(tr("Clear all"), QStringLiteral("Ctrl+Alt+Shift+Backspace"));
+  else
+    m_clearRow->set(tr("Clear"), QStringLiteral("Ctrl+Alt+Backspace"));
+#endif
   int number = 0;
   for (int i = 0; i < m_rows.size(); ++i) {
     QString hint;
@@ -422,13 +589,12 @@ void ClipboardPopup::resizeToContent()
   int listHeight = 0;
   for (int i = 0; i < m_list->count(); ++i)
     listHeight += m_list->sizeHintForRow(i);
-  listHeight = std::max(listHeight, 3 * kRowHeight) + 2;
-  const int chrome = m_search->sizeHint().height() + m_footer->sizeHint().height() + 8;
+  listHeight = std::max(listHeight, 3 * popup::rowHeight()) + 2; // Popup.minimumHeight: 3 rows
+  const int chrome = m_header->sizeHint().height() + kInset + m_footer->sizeHint().height();
   const int height = std::min(maxSize.height(), listHeight + chrome);
   const int width = maxSize.width() + (m_previewOn ? kPreviewWidth + 4 : 0);
   resize(width, height);
-  if (isVisible())
-    popup::place(this, false); // grows downwards, the top edge stays, inside the screen
+  popup::fitToContent(this); // grows downwards, the top edge stays, inside the screen
 }
 
 void ClipboardPopup::select(int row)
@@ -594,18 +760,21 @@ void ClipboardPopup::togglePinSelected()
 void ClipboardPopup::clear(bool includePinned)
 {
   m_dialogOpen = true;
-  popup::activateApp(); // the dialog is a window of its own
+  popup::holdOpen(true);
   const auto answer = QMessageBox::question(
       this, tr("Clear the clipboard history"),
       includePinned ? tr("Remove every entry, pinned ones too, on both computers?")
                     : tr("Remove every entry that is not pinned, on both computers?")
   );
   m_dialogOpen = false;
+  popup::holdOpen(false);
   if (answer == QMessageBox::Yes) {
     Q_EMIT clearHistory(includePinned);
     dismiss();
   } else {
-    popup::show(this);
+#ifndef Q_OS_MACOS
+    activateWindow(); // macOS: the panel took the keyboard back (holdOpen)
+#endif
     m_search->setFocus();
   }
 }
@@ -822,11 +991,14 @@ bool ClipboardPopup::handleKey(QKeyEvent *event)
 
 void ClipboardPopup::changeEvent(QEvent *event)
 {
+  // macOS: the panel closes itself when it loses the keyboard
+#ifndef Q_OS_MACOS
   if (event->type() == QEvent::ActivationChange && isVisible() && !isActiveWindow() && !m_dialogOpen) {
     // clicked elsewhere
     if (QApplication::activeModalWidget() == nullptr)
       dismiss();
   }
+#endif
   QWidget::changeEvent(event);
 }
 

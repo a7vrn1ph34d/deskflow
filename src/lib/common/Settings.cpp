@@ -350,7 +350,7 @@ QVariant Settings::defaultValue(const QString &key)
     return QStringLiteral("fuzzy");
 
   if (key == Clipboard::PopupSize)
-    return QSize(450, 720);
+    return QSize(450, 800); // Maccy's window size
 
   if (key == Core::ProcessMode) {
 #ifdef Q_OS_WIN

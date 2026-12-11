@@ -29,6 +29,7 @@ class QTimer;
 
 namespace deskflow::gui::clipboard {
 
+class FooterRow;
 class HistoryModel;
 struct HistoryEntry;
 
@@ -103,7 +104,10 @@ private:
   QLineEdit *m_search;
   QListWidget *m_list;
   QLabel *m_preview;
-  QLabel *m_footer;
+  QWidget *m_header;
+  QWidget *m_footer;
+  FooterRow *m_clearRow;
+  FooterRow *m_settingsRow;
   QTimer *m_searchTimer;
   QList<Row> m_rows;
   bool m_keyboardNavigating = true;

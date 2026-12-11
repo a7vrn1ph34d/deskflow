@@ -4,8 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception
  */
 
-// fork: not macOS -- an ordinary window, activated (on Wayland with the
-// activation token the GUI was given)
+// fork: not macOS -- an ordinary frameless window, activated and placed by Qt
 
 #include "PopupWindow.h"
 
@@ -18,30 +17,15 @@
 
 namespace deskflow::gui::clipboard::popup {
 
-Qt::WindowFlags flags()
-{
-  return Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint;
-}
+namespace {
 
-void prepare(QWidget *)
+void keepOnScreen(QWidget *popup, QPoint topLeft)
 {
-}
-
-void show(QWidget *popup)
-{
-  popup->show();
-  popup->raise();
-  popup->activateWindow();
-}
-
-void place(QWidget *popup, bool atPointer)
-{
-  const QPoint cursor = QCursor::pos();
-  const QScreen *screen = QGuiApplication::screenAt(atPointer ? cursor : popup->geometry().center());
+  const QScreen *screen = QGuiApplication::screenAt(topLeft);
   if (screen == nullptr)
     screen = QGuiApplication::primaryScreen();
   const QRect area = screen->availableGeometry();
-  QRect frame(atPointer ? cursor : popup->pos(), popup->size());
+  QRect frame(topLeft, popup->size());
   if (frame.right() > area.right())
     frame.moveRight(area.right());
   if (frame.bottom() > area.bottom())
@@ -51,8 +35,53 @@ void place(QWidget *popup, bool atPointer)
   popup->move(frame.topLeft());
 }
 
-void activateApp()
+} // namespace
+
+Qt::WindowFlags flags()
 {
+  return Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint;
+}
+
+void prepare(QWidget *, std::function<void()>)
+{
+}
+
+void show(QWidget *popup)
+{
+  keepOnScreen(popup, QCursor::pos());
+  popup->show();
+  popup->raise();
+  popup->activateWindow();
+}
+
+void hide(QWidget *popup)
+{
+  popup->hide();
+}
+
+void fitToContent(QWidget *popup)
+{
+  if (popup->isVisible())
+    keepOnScreen(popup, popup->pos());
+}
+
+void holdOpen(bool)
+{
+}
+
+bool hasNativeBackground()
+{
+  return false;
+}
+
+int rowHeight()
+{
+  return 24;
+}
+
+int cornerRadius()
+{
+  return 7;
 }
 
 } // namespace deskflow::gui::clipboard::popup

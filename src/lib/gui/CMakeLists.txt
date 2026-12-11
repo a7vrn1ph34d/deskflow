@@ -144,3 +144,8 @@ target_link_libraries(${target}
     Qt6::Widgets
     Qt6::Sql
 )
+
+if(APPLE)
+  # fork: the clipboard history popup's panel (PopupWindowMac.mm)
+  target_link_libraries(${target} PRIVATE "-framework QuartzCore")
+endif()
