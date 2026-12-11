@@ -45,6 +45,7 @@
 
 #if defined(Q_OS_MACOS)
 #include "platform/OSXComputer.h"
+#include "base/ThreadPriority.h"
 #endif
 
 #include <fstream>
@@ -497,6 +498,7 @@ int ServerApp::mainLoop()
   // create socket multiplexer.  this must happen after daemonization
   // on unix because threads evaporate across a fork().
   setSocketMultiplexer(std::make_unique<SocketMultiplexer>());
+  deskflow::threadPriority::raiseCurrentThread("event loop"); // fork
 
   // if configuration has no computers then add this system
   // as the default

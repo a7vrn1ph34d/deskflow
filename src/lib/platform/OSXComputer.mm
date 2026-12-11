@@ -34,9 +34,12 @@
 #include "platform/OSXPasteboardSync.h"
 #include "platform/OSXScreenSaver.h"
 #include "deskflow/TouchFrame.h"
+#include "base/ThreadPriority.h"
 
 #include <AppKit/NSEvent.h>
 #include <AppKit/NSTouch.h>
+#include <AppKit/NSWorkspace.h>
+#include <AppKit/NSRunningApplication.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -97,6 +100,7 @@ constexpr int64_t kGesturePhaseCancelled = 8;
 } // namespace
 void avoidSupression();
 void logCursorVisibility();
+void logCursorShownOffComputer();
 void avoidHesitatingCursor();
 
 //
@@ -774,6 +778,7 @@ void OSXComputer::enable()
       // Use a semaphore to ensure m_eventTapRunLoop is set before enable() returns.
       auto sem = dispatch_semaphore_create(0);
       m_eventTapThread = std::thread([this, sem]() {
+        deskflow::threadPriority::raiseCurrentThread("event tap"); // fork
         m_eventTapRunLoop = CFRunLoopGetCurrent();
         CFRunLoopAddSource(m_eventTapRunLoop, m_eventTapRLSR, kCFRunLoopDefaultMode);
         if (m_sessionTapRLSR) {
@@ -2370,6 +2375,9 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
     // off-computer the cursor is frozen (see leave()), so fall through to consume
     // the move below instead of returning (leaking) it to local apps.
     computer->onMouseMove(event);
+    if (!computer->m_isOnComputer && computer->m_isPrimary) {
+      logCursorShownOffComputer();
+    }
     break;
   case kCGEventScrollWheel:
     computer->onScrollEvent(event);
@@ -2713,6 +2721,26 @@ void avoidSupression()
   CGSetLocalEventsFilterDuringSupressionState(
       (kCGEventFilterMaskPermitLocalKeyboardEvents | kCGEventFilterMaskPermitSystemDefinedEvents),
       kCGEventSupressionStateRemoteMouseDrag
+  );
+}
+
+// fork: diagnostics for "both computers show a cursor" (2026-12-11). While the
+// cursor is on a client this computer's cursor should stay hidden; another app
+// can make it show again. Checked on every local mouse move while off this
+// computer (the event that would reveal it), logged only when it changes, with
+// the app in front.
+void logCursorShownOffComputer()
+{
+  static bool s_wasVisible = false;
+  const bool visible = CGCursorIsVisible();
+  if (visible == s_wasVisible) {
+    return;
+  }
+  s_wasVisible = visible;
+  NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+  LOG_INFO(
+      "diag: this computer's cursor %s while on a client (front app %s, pid %d)", visible ? "SHOWN" : "hidden again",
+      front ? front.localizedName.UTF8String : "?", front ? front.processIdentifier : 0
   );
 }
 

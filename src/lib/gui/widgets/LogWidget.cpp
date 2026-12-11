@@ -9,12 +9,35 @@
 #include <gui/Logger.h>
 #include <gui/StyleUtils.h>
 
+#include <QAccessible>
+#include <QAccessibleWidget>
 #include <QPlainTextEdit>
 #include <QScrollBar>
 #include <QVBoxLayout>
 
+namespace {
+// fork: the log view tells assistive technology (screen readers, the GNOME
+// magnifier) only that it is a log area, not its text. With the full text, every
+// new log line made GNOME Shell query the 10000-line view through AT-SPI while the
+// magnifier was on: the GUI used 40% CPU and the cursor lagged (2026-12-11).
+constexpr auto kLogViewName = "deskflowLogView";
+QAccessibleInterface *plainLogAccessible(const QString &, QObject *object)
+{
+  if (object && object->objectName() == QLatin1StringView(kLogViewName)) {
+    auto *widget = qobject_cast<QWidget *>(object);
+    if (widget) {
+      return new QAccessibleWidget(widget, QAccessible::Grouping, QStringLiteral("Log"));
+    }
+  }
+  return nullptr;
+}
+} // namespace
+
 LogWidget::LogWidget(QWidget *parent) : QWidget{parent}, m_textLog{new QPlainTextEdit(this)}
 {
+  static const bool s_factory = (QAccessible::installFactory(plainLogAccessible), true);
+  Q_UNUSED(s_factory)
+  m_textLog->setObjectName(QLatin1StringView(kLogViewName));
   m_textLog->setReadOnly(true);
   m_textLog->setMaximumBlockCount(10000);
   m_textLog->setLineWrapMode(QPlainTextEdit::NoWrap);

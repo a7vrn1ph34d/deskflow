@@ -38,6 +38,8 @@ add_library(base STATIC ${PLATFORM_CODE}
   SimpleEventQueueBuffer.h
   Stopwatch.cpp
   Stopwatch.h
+  ThreadPriority.cpp
+  ThreadPriority.h
   String.cpp
   String.h
   TMethodJob.h

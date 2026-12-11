@@ -16,6 +16,7 @@
 #include "mt/Mutex.h"
 #include "mt/Thread.h"
 #include "net/ISocketMultiplexerJob.h"
+#include "base/ThreadPriority.h"
 
 #include <vector>
 
@@ -121,6 +122,7 @@ void SocketMultiplexer::removeSocket(ISocket *socket)
 
 [[noreturn]] void SocketMultiplexer::serviceThread(const void *)
 {
+  deskflow::threadPriority::raiseCurrentThread("network"); // fork
   std::vector<IArchNetwork::PollEntry> pfds;
   IArchNetwork::PollEntry pfd;
 
