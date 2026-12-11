@@ -11,6 +11,14 @@
 #include "platform/OSXClipboard.h"
 #include "platform/OSXClipboardUTF8Converter.h"
 
+void OSXClipboardTests::initTestCase()
+{
+  // fork: these tests empty and overwrite the real system pasteboard of whoever runs them, which the
+  // clipboard history then keeps and shares. Run them only when asked to.
+  if (!qEnvironmentVariableIsSet("DESKFLOW_TEST_SYSTEM_CLIPBOARD"))
+    QSKIP("uses the system pasteboard; set DESKFLOW_TEST_SYSTEM_CLIPBOARD=1 to run");
+}
+
 void OSXClipboardTests::open()
 {
   OSXClipboard clipboard;

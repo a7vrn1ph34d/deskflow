@@ -1475,6 +1475,12 @@ void MainWindow::setupClipboardHistory()
     send(QStringLiteral("clipClear"), includePinned ? QStringLiteral("1") : QStringLiteral("0"));
   });
   connect(m_clipPopup, &ClipboardPopup::pasteKeyRequested, this, [send] { send(QStringLiteral("clipPasteKey"), {}); });
+  connect(m_clipPopup, &ClipboardPopup::note, this, [send](const QString &text) {
+    send(
+        QStringLiteral("clipPopupNote"),
+        QString::fromLatin1(text.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals))
+    );
+  });
   connect(m_clipPopup, &ClipboardPopup::openSettings, this, &MainWindow::openSettings);
   connect(&m_coreProcess, &CoreProcess::clipboardMessage, this, &MainWindow::handleClipboardMessage);
 

@@ -158,7 +158,22 @@ public:
   FooterRow(std::function<void()> action, QWidget *parent) : QWidget(parent), m_action(std::move(action))
   {
     setFixedHeight(popup::rowHeight());
-    setAttribute(Qt::WA_Hover, true);
+    setMouseTracking(true);
+  }
+
+  //! called when the pointer starts selecting this row (the list then lets go of its selection)
+  void onHover(std::function<void()> hovered)
+  {
+    m_hovered = std::move(hovered);
+  }
+
+  //! the row is selected only after the pointer moves over it, not when the popup opens under a resting pointer
+  void setHot(bool hot)
+  {
+    if (m_hot == hot)
+      return;
+    m_hot = hot;
+    update();
   }
 
   void set(const QString &title, const QString &shortcut)
@@ -172,7 +187,7 @@ protected:
   void paintEvent(QPaintEvent *) override
   {
     QPainter p(this);
-    const bool selected = underMouse();
+    const bool selected = m_hot;
     if (selected)
       paintSelection(&p, rect(), palette());
     const QColor text = selected ? QColor(Qt::white) : palette().color(QPalette::Text);
@@ -191,18 +206,24 @@ protected:
       m_action();
   }
 
-  void enterEvent(QEnterEvent *) override
+  void mouseMoveEvent(QMouseEvent *) override
   {
-    update();
+    if (!m_hot) {
+      setHot(true);
+      if (m_hovered)
+        m_hovered();
+    }
   }
 
   void leaveEvent(QEvent *) override
   {
-    update();
+    setHot(false);
   }
 
 private:
   std::function<void()> m_action;
+  std::function<void()> m_hovered;
+  bool m_hot = false;
   QString m_title;
   QString m_shortcut;
 };
@@ -395,6 +416,8 @@ ClipboardPopup::ClipboardPopup(HistoryModel *model, QWidget *parent)
   dividerRow->setContentsMargins(6, 0, 6, 6);
   dividerRow->addWidget(divider);
   footer->addLayout(dividerRow);
+  for (auto *row : {m_clearRow, m_settingsRow})
+    row->onHover([this] { m_list->clearSelection(); });
   footer->addWidget(m_clearRow);
   footer->addWidget(m_settingsRow);
 
@@ -472,6 +495,9 @@ void ClipboardPopup::open()
   m_search->clear();
   m_searchTimer->stop();
   m_keyboardNavigating = true;
+  m_keySeen = false;
+  m_clearRow->setHot(false);
+  m_settingsRow->setHot(false);
   m_previewOn = false;
   m_preview->hide();
   rebuild();
@@ -599,10 +625,14 @@ void ClipboardPopup::resizeToContent()
 
 void ClipboardPopup::select(int row)
 {
+  // one selection, as in Maccy: the list's takes it back from the footer
+  m_clearRow->setHot(false);
+  m_settingsRow->setHot(false);
   if (m_list->count() == 0)
     return;
   row = std::clamp(row, 0, m_list->count() - 1);
   m_list->setCurrentRow(row);
+  m_list->item(row)->setSelected(true);
   m_list->scrollToItem(m_list->item(row));
 }
 
@@ -615,8 +645,8 @@ void ClipboardPopup::moveSelection(int delta)
 const HistoryEntry *ClipboardPopup::selectedEntry() const
 {
   const int row = m_list->currentRow();
-  if (row < 0 || row >= m_rows.size())
-    return nullptr;
+  if (row < 0 || row >= m_rows.size() || !m_list->currentItem()->isSelected())
+    return nullptr; // nothing selected in the list (the footer has the selection)
   return &m_model->entries()[m_rows[row].entry];
 }
 
@@ -846,6 +876,16 @@ bool ClipboardPopup::handleKey(QKeyEvent *event)
   const bool control = (m & kControl) != 0;
   updateHints(m);
 
+  if (!m_keySeen) {
+    // diagnostics: say once per opening that the keyboard reaches the popup; letters only as "a letter"
+    m_keySeen = true;
+    const bool letter = !event->text().isEmpty() && event->text().at(0).isPrint() && !command && !control;
+    Q_EMIT note(
+        QStringLiteral("keys reach the popup (first: %1)")
+            .arg(letter ? QStringLiteral("a letter") : QKeySequence(event->keyCombination()).toString())
+    );
+  }
+
   // keys of an input method still composing belong to it
   if (m_composing)
     return false;
@@ -881,6 +921,7 @@ bool ClipboardPopup::handleKey(QKeyEvent *event)
 
   switch (key) {
   case Qt::Key_Escape:
+    Q_EMIT note(QStringLiteral("closed with Esc"));
     dismiss();
     return true;
   case Qt::Key_Down:

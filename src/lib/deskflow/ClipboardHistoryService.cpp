@@ -266,6 +266,9 @@ void ClipboardHistoryService::run(const QString &command, const QString &args)
   } else if (command == QStringLiteral("clipClear")) {
     const int removed = m_history.clear(args == QStringLiteral("1"), now);
     LOG_INFO("clipboard history: cleared %d entries", removed);
+  } else if (command == QStringLiteral("clipPopupNote")) {
+    // fork: the popup's diagnostics (the GUI's own messages do not reach the log file)
+    LOG_INFO("clipboard history popup: %s", qPrintable(unb64url(args)));
   } else if (command == QStringLiteral("clipImportMaccy")) {
     const int imported = importMaccy(unb64url(args));
     ipcSendToClient(QStringLiteral("clipImported"), QString::number(imported));

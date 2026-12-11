@@ -66,6 +66,8 @@ Q_SIGNALS:
   void openSettings();
   //! Linux: the focus is back in the other window, press Ctrl+V there
   void pasteKeyRequested();
+  //! a line for the core's log: whether keys reach the popup (never what was typed)
+  void note(const QString &text);
 
 protected:
   bool eventFilter(QObject *watched, QEvent *event) override;
@@ -114,6 +116,7 @@ private:
   bool m_previewOn = false;
   bool m_dialogOpen = false;
   bool m_composing = false;
+  bool m_keySeen = false;
 
   // a paste waiting for the entry to be in the clipboard and the focus to be
   // back in the other window

@@ -12,11 +12,13 @@ class OSXClipboardTests : public QObject
   Q_OBJECT
 private Q_SLOTS:
   // Test are run in order top to bottom
+  void initTestCase();
   void open();
   void singleFormat();
   void formatConvert_UTF8();
 
 private:
   Log m_log;
-  const std::string m_testString = "deskflow test string";
+  // fork: marked as a test write, so clipboard histories set to ignore homelab-… drop it
+  const std::string m_testString = "homelab-selftest-deskflow test string";
 };

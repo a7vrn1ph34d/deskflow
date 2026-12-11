@@ -35,6 +35,8 @@
 
 #include "PopupWindow.h"
 
+#include <QCoreApplication>
+#include <QEvent>
 #include <QWidget>
 #include <QWindow>
 #include <QtGlobal>
@@ -129,6 +131,37 @@ namespace {
 DeskflowFloatingPanel *s_panel = nil;
 NSView *s_container = nil; // the view the Qt widgets are embedded in
 
+// Qt's Cocoa view sends key events to its "top-level" window (QNSView handleKeyEvent:
+// [self topLevelWindow], which walks up from a QWidgetWindow through every parent), and that is
+// the foreign window of the panel's container here, which has no widgets: Esc, the arrows, Return
+// and the shortcuts were lost (typed text goes another way, to the focus object). Hand them on.
+class KeyForwarder : public QObject
+{
+public:
+  KeyForwarder(QWidget *popup, QObject *parent) : QObject(parent), m_popup(popup)
+  {
+  }
+
+protected:
+  bool eventFilter(QObject *watched, QEvent *event) override
+  {
+    switch (event->type()) {
+    case QEvent::KeyPress:
+    case QEvent::KeyRelease:
+    case QEvent::ShortcutOverride: {
+      QWidget *target = m_popup->focusWidget() != nullptr ? m_popup->focusWidget() : m_popup;
+      QCoreApplication::sendEvent(target, event);
+      return true;
+    }
+    default:
+      return QObject::eventFilter(watched, event);
+    }
+  }
+
+private:
+  QWidget *m_popup;
+};
+
 NSView *qtView(QWidget *popup)
 {
   return reinterpret_cast<NSView *>(popup->winId());
@@ -222,6 +255,7 @@ void prepare(QWidget *popup, std::function<void()> closed)
 
   // the Qt widgets go inside
   QWindow *container = QWindow::fromWinId(reinterpret_cast<WId>(s_container));
+  container->installEventFilter(new KeyForwarder(popup, container));
   popup->winId();
   popup->windowHandle()->setParent(container);
   popup->move(0, 0);
