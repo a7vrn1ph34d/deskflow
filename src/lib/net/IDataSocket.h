@@ -47,6 +47,13 @@ public:
   */
   virtual void connect(const NetworkAddress &) = 0;
 
+  //! fork: mark the connection for low latency (DSCP EF, the default for
+  //! every socket) or best effort (the clipboard data connection)
+  virtual void setLowLatency(bool)
+  {
+    // a socket without QoS support stays as it is
+  }
+
   //@}
 
   // ISocket overrides

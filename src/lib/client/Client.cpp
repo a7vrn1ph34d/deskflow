@@ -11,6 +11,7 @@
 #include "arch/Arch.h"
 #include "base/IEventQueue.h"
 #include "base/Log.h"
+#include "client/ClipboardDataLink.h"
 #include "client/ServerProxy.h"
 #include "client/ServerProxy1_7.h"
 #include "client/ServerProxy1_8.h"
@@ -73,12 +74,20 @@ Client::Client(
 
   // fork (clipboard v2): items from the server go into this computer's clipboard
   m_clipboardHub.setLocalWriter([this](ClipboardItemPtr item) { writeClipboardItem(std::move(item)); });
+  // the server keeps its own item when both were copied in the same ms
+  m_clipboardHub.setPeerWinsTie(true);
+  // copies made here are followed while disconnected too, so the newer of
+  // the two items wins when the connection comes back (cb-connect-newest)
+  m_events->addHandler(EventTypes::ClipboardItemReady, getEventTarget(), [this](const auto &e) {
+    handleClipboardItemReady(e);
+  });
 }
 
 Client::~Client()
 {
   m_events->removeHandler(EventTypes::ComputerSuspend, getEventTarget());
   m_events->removeHandler(EventTypes::ComputerResume, getEventTarget());
+  m_events->removeHandler(EventTypes::ClipboardItemReady, getEventTarget());
 
   cleanupTimer();
   cleanupComputer();
@@ -272,12 +281,86 @@ bool Client::supportsClipboardItems() const
 
 void Client::onClipboardV2Enabled()
 {
+  // the sync itself starts once the data connection is up (startClipboardData)
   m_clipboardV2 = true;
-  m_clipboardHub.addPeer(m_server, [this](ClipboardItemPtr item, bool /*urgent*/) {
-    if (m_server != nullptr) {
-      m_server->sendClipboardItem(std::move(item), m_maximumClipboardSize * 1024);
-    }
+}
+
+void Client::startClipboardData(const std::string &token)
+{
+  ClipboardDataLink::Callbacks callbacks;
+  callbacks.onItem = [this](ClipboardItemPtr item) { setClipboardItem(std::move(item)); };
+  callbacks.onUp = [this]() {
+    auto *link = m_clipboardData.get();
+    m_clipboardHub.addPeer(link, [this, link](ClipboardItemPtr item, bool /*urgent*/) {
+      link->send(std::move(item), m_maximumClipboardSize * 1024);
+    });
+    m_clipboardHub.sendCurrentTo(link);
+  };
+  callbacks.onDown = [this]() { m_clipboardHub.removePeer(m_clipboardData.get()); };
+  callbacks.maxBytes = [this]() { return getMaximumClipboardReceiveSizeBytes(); };
+  callbacks.prepareSocket = [this](IDataSocket *socket) { bindNetworkInterface(socket); };
+
+  if (m_clipboardData) {
+    m_clipboardHub.removePeer(m_clipboardData.get());
+  }
+  m_clipboardData = std::make_unique<ClipboardDataLink>(
+      m_events, m_socketFactory, m_useSecureNetwork, m_serverAddress, token, m_name, std::move(callbacks)
+  );
+}
+
+void Client::handleClipboardItemReady(const Event &event)
+{
+  // fork (clipboard v2): the computer read its clipboard off the input thread
+  const auto *data = dynamic_cast<const ClipboardItemEventData *>(event.getDataObject());
+  if (data != nullptr && m_enableClipboard && m_maximumClipboardSize != 0) {
+    m_clipboardHub.setMaxBytes(m_maximumClipboardSize * 1024);
+    m_clipboardHub.onLocalItem(data->m_item);
+  }
+}
+
+void Client::onClipboardFence(const std::string &hash)
+{
+  const auto current = m_clipboardHub.current();
+  m_fenceHash = (current && current->hash() == hash) ? std::string() : hash;
+}
+
+bool Client::isPasteShortcut(KeyID id, KeyModifierMask mask)
+{
+  const bool v = id == 'v' || id == 'V';
+  if (v && (mask & (KeyModifierControl | KeyModifierSuper | KeyModifierMeta)) != 0) {
+    return true;
+  }
+  return id == kKeyInsert && (mask & KeyModifierShift) != 0;
+}
+
+bool Client::holdPasteKey(KeyID id, KeyModifierMask mask)
+{
+  if (m_fenceHash.empty() || m_fenceTimer != nullptr || !isPasteShortcut(id, mask)) {
+    return false;
+  }
+  LOG_INFO("diag: paste key waits for its clipboard item (at most %d ms)", ClipboardSync::kFenceMs);
+  m_fenceTimer = m_events->newOneShotTimer(ClipboardSync::kFenceMs / 1000.0, nullptr);
+  m_events->addHandler(EventTypes::Timer, m_fenceTimer, [this](const auto &) {
+    releasePasteFence("the item did not arrive in time");
   });
+  return true;
+}
+
+void Client::releasePasteFence(const char *why)
+{
+  m_fenceHash.clear();
+  if (m_fenceTimer == nullptr) {
+    return;
+  }
+  m_events->removeHandler(EventTypes::Timer, m_fenceTimer);
+  m_events->deleteTimer(m_fenceTimer);
+  m_fenceTimer = nullptr;
+  if (why != nullptr) {
+    LOG_INFO("diag: paste key released: %s", why);
+    if (m_server != nullptr) {
+      m_server->releasePasteKey();
+    }
+  }
 }
 
 void Client::setClipboardItem(ClipboardItemPtr item)
@@ -294,12 +377,19 @@ void Client::setClipboardItem(ClipboardItemPtr item)
 void Client::writeClipboardItem(ClipboardItemPtr item)
 {
   const auto start = std::chrono::steady_clock::now();
+  const bool fenced = !m_fenceHash.empty() && item->hash() == m_fenceHash;
   m_computer->setClipboardItem(std::move(item));
   m_ownClipboard[kClipboardClipboard] = false;
   m_sentClipboard[kClipboardClipboard] = false;
   const auto ms =
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
   LOG_INFO("diag: clipboard applied in %lld ms", (long long)ms);
+  if (fenced) {
+    m_fenceHash.clear();
+    if (m_fenceTimer != nullptr) {
+      releasePasteFence("its clipboard item is in place");
+    }
+  }
 }
 
 void Client::grabClipboard(ClipboardID id)
@@ -558,16 +648,6 @@ bool Client::setupComputer(int16_t protocolMinor)
     m_events->addHandler(EventTypes::ClipboardGrabbed, getEventTarget(), [this](const auto &e) {
       handleClipboardGrabbed(e);
     });
-    m_events->addHandler(EventTypes::ClipboardItemReady, getEventTarget(), [this](const auto &e) {
-      // fork (clipboard v2): the computer read its clipboard off the input
-      // thread. Kept as the hub's current item even before v2 is agreed on,
-      // so an echo of it is recognised.
-      const auto *data = dynamic_cast<const ClipboardItemEventData *>(e.getDataObject());
-      if (data != nullptr && m_enableClipboard && m_maximumClipboardSize != 0) {
-        m_clipboardHub.setMaxBytes(m_maximumClipboardSize * 1024);
-        m_clipboardHub.onLocalItem(data->m_item);
-      }
-    });
   }
   return m_server != nullptr;
 }
@@ -620,11 +700,11 @@ void Client::cleanupComputer()
     }
     m_events->removeHandler(EventTypes::ComputerShapeChanged, getEventTarget());
     m_events->removeHandler(EventTypes::ClipboardGrabbed, getEventTarget());
-    m_events->removeHandler(EventTypes::ClipboardItemReady, getEventTarget());
-    // fork (clipboard v2): copies made while disconnected are not seen, so
-    // start afresh: the server's item is applied again on the next connection
-    m_clipboardHub.removePeer(m_server);
-    m_clipboardHub.clearCurrent();
+    // fork (clipboard v3): the current item stays; on the next connection
+    // both ends offer theirs and the one copied last wins
+    m_clipboardData.reset();
+    releasePasteFence(nullptr);
+    m_clipboardV2 = false;
     delete m_server;
     m_server = nullptr;
   }

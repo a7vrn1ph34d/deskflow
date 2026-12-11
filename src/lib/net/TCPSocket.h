@@ -55,6 +55,7 @@ public:
   uint32_t getSize() const override;
 
   // IDataSocket overrides
+  void setLowLatency(bool lowLatency) override;
   void connect(const NetworkAddress &) override;
 
   virtual ISocketMultiplexerJob *newJob();

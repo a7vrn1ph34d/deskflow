@@ -954,21 +954,52 @@ extern const char *const kMsgDScreenZoom;
  * **Direction**: both
  * **Format**: `"CCLX%2i"` -- $1: clipboard v2 version (ClipboardSync::kVersion)
  *
- * The client sends it once after its first kMsgDInfo; a fork server answers
- * with its own. From then on the connection syncs the clipboard in the
- * background with the messages below and no longer sends kMsgCClipboard /
- * kMsgDClipboard or the clipboard on every screen switch.
+ * The client sends it once after its first kMsgDInfo; a fork server with the
+ * same version answers with its own and kMsgCClipboardToken. From then on the
+ * clipboard is synced in the background over a second connection (the
+ * clipboard data connection, version 3) with the messages below, and the
+ * input connection no longer sends kMsgCClipboard / kMsgDClipboard or the
+ * clipboard on every screen switch. Different versions keep the old protocol.
  */
 extern const char *const kMsgCClipboardV2;
 
 /**
+ * @brief Clipboard data connection token (fork-only, clipboard v3)
+ *
+ * **Direction**: server to client, on the input connection
+ * **Format**: `"CCLT%s"` -- $1 one-time token
+ *
+ * The client opens a second connection to the same port (TLS as usual) and
+ * answers the server's hello with the name kClipboardDataHelloPrefix + token.
+ * That connection carries only DCLO/DCLK/DCLA/DCLX and is not marked for
+ * low latency, so clipboard transfers never queue ahead of keys and mouse.
+ */
+extern const char *const kMsgCClipboardToken;
+extern const char *const kClipboardDataHelloPrefix;
+
+/**
+ * @brief Paste fence (fork-only, clipboard v3)
+ *
+ * **Direction**: server to client, on the input connection
+ * **Format**: `"DCLF%s"` -- $1 SHA-256 of the item just sent on the data connection
+ *
+ * The item and the keys travel on different connections, so a paste key can
+ * overtake the item it is meant for. Until the client holds this item, a
+ * paste shortcut waits (at most ClipboardSync::kFenceMs).
+ */
+extern const char *const kMsgDClipboardFence;
+
+/**
  * @brief New clipboard item (fork-only, clipboard v2)
  *
- * **Format**: `"DCLO%4i%4i%4i%s"` -- $1 sequence, $2 ClipboardItem flags,
- * $3 total bytes of the IClipboard::marshall data, $4 SHA-256 of that data.
- * kMsgDClipboardChunk messages with the same sequence follow.
+ * **Format**: `"DCLO%4i%4i%4i%s%4i%4i"` -- $1 sequence, $2 ClipboardItem flags,
+ * $3 total bytes of the ClipboardItem::serialize data, $4 SHA-256 of that
+ * data, $5/$6 high and low 32 bits of ClipboardItem::copiedAtMs.
+ * kMsgDClipboardChunk messages with the same sequence follow. Version 2 had
+ * no $5/$6 (kMsgDClipboardOfferV2, only used to skip such messages).
  */
 extern const char *const kMsgDClipboardOffer;
+extern const char *const kMsgDClipboardOfferV2;
 
 /**
  * @brief Clipboard item data (fork-only, clipboard v2)

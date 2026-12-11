@@ -12,6 +12,7 @@
 #include <QCryptographicHash>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 
@@ -105,7 +106,12 @@ ClipboardItemPtr ClipboardItem::Builder::build(uint32_t flags)
   wire[1] = static_cast<char>(count >> 16);
   wire[2] = static_cast<char>(count >> 8);
   wire[3] = static_cast<char>(count);
-  return parse(std::move(wire), flags);
+  auto item = parse(std::move(wire), flags);
+  if (item) {
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    const_cast<ClipboardItem &>(*item).m_copiedAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+  }
+  return item;
 }
 
 //
@@ -157,13 +163,19 @@ const ClipboardItem::Rep *ClipboardItem::find(std::string_view mime) const
 
 ClipboardItemPtr ClipboardItem::withFlags(uint32_t flags) const
 {
-  if (flags == m_flags)
-    return parse(m_wire, flags);
   std::shared_ptr<ClipboardItem> item(new ClipboardItem);
   item->m_wire = m_wire;
   item->m_flags = flags;
+  item->m_copiedAtMs = m_copiedAtMs;
   item->index();
   item->m_hash = m_hash;
+  return item;
+}
+
+ClipboardItemPtr ClipboardItem::withCopiedAt(int64_t ms) const
+{
+  auto item = withFlags(m_flags);
+  const_cast<ClipboardItem &>(*item).m_copiedAtMs = ms;
   return item;
 }
 
@@ -200,7 +212,8 @@ ClipboardItemPtr ClipboardItem::fitWithin(ClipboardItemPtr item, size_t maxBytes
   Builder builder;
   for (const auto *rep : keep)
     builder.add(rep->mime, rep->data);
-  return builder.build(item->flags());
+  auto fitted = builder.build(item->flags());
+  return fitted ? fitted->withCopiedAt(item->copiedAtMs()) : nullptr;
 }
 
 std::string ClipboardItem::describe() const
@@ -217,6 +230,8 @@ std::string ClipboardItem::describe() const
     out += " [concealed]";
   if (m_flags & kPaste)
     out += " [paste]";
+  if (m_flags & kOnConnect)
+    out += " [on connect]";
   return out.empty() ? std::string("empty") : out;
 }
 

@@ -22,6 +22,7 @@
 #include "net/TCPSocket.h"
 #include "server/ClientListener.h"
 #include "server/ClientProxy.h"
+#include "server/ClientProxy1_6.h"
 #include "server/ClientProxyUnknown.h"
 #include "server/PrimaryClient.h"
 
@@ -1265,6 +1266,22 @@ void Server::onClipboardV2Client(BaseClientProxy *client)
   if (m_enableClipboard) {
     m_clipboardHub.sendCurrentTo(client);
   }
+}
+
+void Server::onClipboardDataLost(BaseClientProxy *client)
+{
+  m_clipboardHub.removePeer(client);
+}
+
+bool Server::attachClipboardData(const std::string &token, deskflow::IStream *stream)
+{
+  for (auto *client : m_clientSet) {
+    if (auto *proxy = dynamic_cast<ClientProxy1_6 *>(client);
+        proxy != nullptr && proxy->attachClipboardData(token, stream)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool Server::supportsClipboardItems() const

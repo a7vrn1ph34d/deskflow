@@ -274,6 +274,19 @@ void ServerProxyTests::initTestCase()
   m_log.setFilter(LogLevel::Level::Debug);
 }
 
+void ServerProxyTests::pasteShortcuts()
+{
+  QVERIFY(Client::isPasteShortcut('v', KeyModifierControl));
+  QVERIFY(Client::isPasteShortcut('V', KeyModifierControl | KeyModifierShift)); // paste as plain text
+  QVERIFY(Client::isPasteShortcut('v', KeyModifierSuper));
+  QVERIFY(Client::isPasteShortcut('v', KeyModifierMeta));
+  QVERIFY(Client::isPasteShortcut(kKeyInsert, KeyModifierShift));
+  QVERIFY(!Client::isPasteShortcut('v', 0));
+  QVERIFY(!Client::isPasteShortcut('v', KeyModifierShift));
+  QVERIFY(!Client::isPasteShortcut('c', KeyModifierControl));
+  QVERIFY(!Client::isPasteShortcut(kKeyInsert, KeyModifierControl));
+}
+
 void ServerProxyTests::handleKeepAliveAlarm_timeout_queuesDisconnectRequest()
 {
   RecordingEventQueue events;

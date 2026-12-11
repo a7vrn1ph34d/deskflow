@@ -55,13 +55,14 @@ public:
   bool onGrabClipboard(ClipboardID);
   void onClipboardChanged(ClipboardID, const IClipboard *);
 
-  //! fork (clipboard v2): send a clipboard item in the background
-  void sendClipboardItem(ClipboardItemPtr item, size_t maxBytes);
-  //! fork (clipboard v2): true once the server agreed on v2
+  //! fork (clipboard v3): true once the server agreed on background sync
   bool isClipboardV2() const
   {
-    return m_clipboardSync != nullptr;
+    return m_clipboardAgreed;
   }
+  //! fork (clipboard v3): pass on the paste key held for its clipboard item
+  //! (it arrived, or the wait ran out) and read on
+  void releasePasteKey();
 
   //@}
 
@@ -129,7 +130,16 @@ private:
   Client *m_client = nullptr;
   bool m_sentTouchCapable = false; // fork: kMsgCTouchCapable sent
   bool m_sentClipboardV2 = false;  // fork: kMsgCClipboardV2 sent
-  std::unique_ptr<ClipboardSync> m_clipboardSync; // fork: set once the server agreed on v2
+  bool m_clipboardAgreed = false; // fork: the server agreed on background clipboard sync
+  struct HeldKey
+  {
+    KeyID id = 0;
+    KeyModifierMask mask = 0;
+    KeyButton button = 0;
+    std::string lang;
+  };
+  bool m_pasteKeyHeld = false; // fork: a paste key waits for its clipboard item
+  HeldKey m_heldKey;
   deskflow::IStream *m_stream = nullptr;
 
   uint32_t m_seqNum = 0;

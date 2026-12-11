@@ -25,6 +25,8 @@
 #include "server/ClientProxy1_8.h"
 #include "server/Server.h"
 
+#include <cstring>
+
 //
 // ClientProxyUnknown
 //
@@ -217,6 +219,18 @@ void ClientProxyUnknown::handleData()
     // may install its own handlers and we don't want to accidentally
     // remove those later.
     removeHandlers();
+
+    // fork (clipboard v3): a client's second connection, for the clipboard
+    if (name.starts_with(kClipboardDataHelloPrefix)) {
+      const auto token = name.substr(std::strlen(kClipboardDataHelloPrefix));
+      if (!m_server->attachClipboardData(token, m_stream)) {
+        LOG_WARN("clipboard data connection with an unknown token, closing it");
+        throw BadClientException();
+      }
+      m_stream = nullptr;
+      sendSuccess(); // no proxy: the listener just forgets this connection
+      return;
+    }
 
     // create client proxy for highest version supported by the client
     initProxy(name, major, minor);

@@ -306,6 +306,21 @@ void TCPSocket::init()
   }
 }
 
+void TCPSocket::setLowLatency(bool lowLatency)
+{
+  Lock lock(&m_mutex);
+  if (m_socket == nullptr) {
+    return;
+  }
+  const auto failures =
+      lowLatency ? ARCH->setLowLatencyQosOnSocket(m_socket) : ARCH->setBestEffortQosOnSocket(m_socket);
+  if (failures.empty()) {
+    LOG_DEBUG("socket marked %s", lowLatency ? "low latency (DSCP EF)" : "best effort");
+  } else {
+    LOG_WARN("could not mark socket %s: %s", lowLatency ? "low latency" : "best effort", failures.c_str());
+  }
+}
+
 TCPSocket::JobResult TCPSocket::doRead()
 {
   uint8_t buffer[4096];

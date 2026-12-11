@@ -140,6 +140,44 @@ void ClipboardHubTests::pasteItemIsUrgent()
   QCOMPARE(a.urgent, (std::vector<bool>{false, true}));
 }
 
+void ClipboardHubTests::onConnectKeepsTheNewerItem()
+{
+  ClipboardHub hub("test");
+  std::vector<ClipboardItemPtr> written;
+  hub.setLocalWriter([&](ClipboardItemPtr item) { written.push_back(item); });
+  hub.onLocalItem(text("copied here while apart")->withCopiedAt(2000));
+  Sink a;
+  hub.addPeer(&peerA, a.send());
+
+  // what we send as the connection comes up is marked
+  hub.sendCurrentTo(&peerA);
+  QCOMPARE(a.items.size(), size_t{1});
+  QVERIFY(a.items[0]->flags() & ClipboardItem::kOnConnect);
+  QCOMPARE(a.items[0]->copiedAtMs(), int64_t{2000});
+
+  // the peer's older item is ignored: neither written nor forwarded
+  hub.onPeerItem(&peerA, text("older over there", ClipboardItem::kOnConnect)->withCopiedAt(1000));
+  QVERIFY(written.empty());
+  QCOMPARE(std::string(hub.current()->find(deskflow::mime::kText)->data), std::string("copied here while apart"));
+
+  // same millisecond: ours stays unless the peer wins ties
+  hub.onPeerItem(&peerA, text("same time", ClipboardItem::kOnConnect)->withCopiedAt(2000));
+  QVERIFY(written.empty());
+  hub.setPeerWinsTie(true);
+  hub.onPeerItem(&peerA, text("same time", ClipboardItem::kOnConnect)->withCopiedAt(2000));
+  QCOMPARE(written.size(), size_t{1});
+
+  // a newer one is taken, without the wire-only flag
+  hub.onPeerItem(&peerA, text("newer over there", ClipboardItem::kOnConnect)->withCopiedAt(3000));
+  QCOMPARE(written.size(), size_t{2});
+  QCOMPARE(std::string(hub.current()->find(deskflow::mime::kText)->data), std::string("newer over there"));
+  QCOMPARE(hub.current()->flags() & ClipboardItem::kOnConnect, uint32_t{0});
+
+  // an ordinary item (a copy made after connecting) always wins
+  hub.onPeerItem(&peerA, text("ordinary")->withCopiedAt(1));
+  QCOMPARE(written.size(), size_t{3});
+}
+
 void ClipboardHubTests::recorderSeesAcceptedItems()
 {
   ClipboardHub hub("test");

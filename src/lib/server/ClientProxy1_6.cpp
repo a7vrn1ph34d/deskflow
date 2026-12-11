@@ -12,9 +12,13 @@
 #include "deskflow/ProtocolUtil.h"
 #include "deskflow/StreamChunker.h"
 #include "io/IStream.h"
+#include "io/StreamFilter.h"
+#include "net/IDataSocket.h"
 #include "server/Server.h"
 
 #include <cstring>
+
+#include <QUuid>
 
 //
 // ClientProxy1_6
@@ -32,6 +36,7 @@ ClientProxy1_6::ClientProxy1_6(const std::string &name, deskflow::IStream *strea
 ClientProxy1_6::~ClientProxy1_6()
 {
   m_events->removeHandler(EventTypes::ClipboardSending, this);
+  detachClipboardData(nullptr);
 }
 
 bool ClientProxy1_6::parseMessage(const uint8_t *code)
@@ -42,7 +47,7 @@ bool ClientProxy1_6::parseMessage(const uint8_t *code)
     if (!ProtocolUtil::readf(getStream(), kMsgCClipboardV2 + 4, &version)) {
       return false;
     }
-    if (m_clipboardSync) {
+    if (m_clipboardAgreed) {
       return true;
     }
     if (version != ClipboardSync::kVersion || !getServer()->supportsClipboardItems()) {
@@ -52,18 +57,19 @@ bool ClientProxy1_6::parseMessage(const uint8_t *code)
       );
       return true;
     }
-    LOG_INFO("client \"%s\" syncs the clipboard in the background (v%d)", getName().c_str(), version);
+    LOG_INFO(
+        "client \"%s\" syncs the clipboard in the background (v%d), waiting for its clipboard data connection",
+        getName().c_str(), version
+    );
+    m_clipboardAgreed = true;
+    m_clipboardToken = QUuid::createUuid().toString(QUuid::Id128).toStdString();
     ProtocolUtil::writef(getStream(), kMsgCClipboardV2, ClipboardSync::kVersion);
-    m_clipboardSync = std::make_unique<ClipboardSync>(getStream(), getName());
-    m_clipboardSync->setMaxBytes(getServer()->getMaximumClipboardSizeBytes());
-    m_clipboardSync->setItemHandler([this](ClipboardItemPtr item) { getServer()->onClipboardItem(this, item); });
-    getServer()->onClipboardV2Client(this);
+    ProtocolUtil::writef(getStream(), kMsgCClipboardToken, &m_clipboardToken);
     return true;
   }
-  if (m_clipboardSync && ClipboardSync::isV2Message(code)) {
-    return m_clipboardSync->handleMessage(code);
-  }
   if (ClipboardSync::isV2Message(code)) {
+    // clipboard data belongs on the data connection: on this one it can
+    // only be an older fork build's, read off and dropped
     return ClipboardSync::skipMessage(getStream(), code);
   }
   return ClientProxy1_5::parseMessage(code);
@@ -71,10 +77,91 @@ bool ClientProxy1_6::parseMessage(const uint8_t *code)
 
 void ClientProxy1_6::sendClipboardItem(ClipboardItemPtr item, bool urgent)
 {
-  if (m_clipboardSync) {
-    m_clipboardSync->setMaxBytes(getServer()->getMaximumClipboardSizeBytes());
-    m_clipboardSync->send(std::move(item), urgent);
+  if (!m_clipboardSync || !item) {
+    return;
   }
+  const std::string hash = item->hash();
+  // the item and the keys take different connections: a paste key that
+  // overtakes the item waits for it on the client. Not for the item sent as
+  // the connection comes up: the client may keep its own.
+  const bool fence = (item->flags() & ClipboardItem::kOnConnect) == 0;
+  m_clipboardSync->setMaxBytes(getServer()->getMaximumClipboardSizeBytes());
+  m_clipboardSync->send(std::move(item), urgent);
+  if (fence) {
+    ProtocolUtil::writef(getStream(), kMsgDClipboardFence, &hash);
+  }
+}
+
+bool ClientProxy1_6::attachClipboardData(const std::string &token, deskflow::IStream *stream)
+{
+  if (!m_clipboardAgreed || token.empty() || token != m_clipboardToken) {
+    return false;
+  }
+  detachClipboardData("replaced by a new one");
+
+  // best effort: clipboard transfers must not take the queue the keys use
+  if (auto *filter = dynamic_cast<StreamFilter *>(stream); filter != nullptr) {
+    if (auto *socket = dynamic_cast<IDataSocket *>(filter->getStream()); socket != nullptr) {
+      socket->setLowLatency(false);
+    }
+  }
+
+  m_clipboardStream = stream;
+  m_clipboardSync = std::make_unique<ClipboardSync>(stream, getName());
+  m_clipboardSync->setMaxBytes(getServer()->getMaximumClipboardSizeBytes());
+  m_clipboardSync->setItemHandler([this](ClipboardItemPtr item) { getServer()->onClipboardItem(this, item); });
+
+  using enum EventTypes;
+  const auto target = stream->getEventTarget();
+  m_events->addHandler(StreamInputReady, target, [this](const auto &) { handleClipboardData(); });
+  m_events->addHandler(StreamInputShutdown, target, [this](const auto &) { detachClipboardData("closed"); });
+  m_events->addHandler(StreamInputFormatError, target, [this](const auto &) { detachClipboardData("bad data"); });
+  m_events->addHandler(StreamOutputError, target, [this](const auto &) { detachClipboardData("write failed"); });
+  m_events->addHandler(StreamOutputShutdown, target, [this](const auto &) { detachClipboardData("closed"); });
+
+  LOG_INFO("client \"%s\" clipboard data connection is up (best effort)", getName().c_str());
+  getServer()->onClipboardV2Client(this);
+  if (stream->isReady()) {
+    m_events->addEvent(Event(StreamInputReady, target));
+  }
+  return true;
+}
+
+void ClientProxy1_6::handleClipboardData()
+{
+  uint8_t code[4];
+  while (m_clipboardStream != nullptr && m_clipboardStream->getSize() >= 4) {
+    if (m_clipboardStream->read(code, 4) != 4 || !m_clipboardSync->handleMessage(code)) {
+      LOG_WARN(
+          "unexpected message on the clipboard data connection of \"%s\": %c%c%c%c", getName().c_str(), code[0],
+          code[1], code[2], code[3]
+      );
+      detachClipboardData("unexpected message");
+      return;
+    }
+  }
+}
+
+void ClientProxy1_6::detachClipboardData(const char *why)
+{
+  if (m_clipboardStream == nullptr) {
+    return;
+  }
+  using enum EventTypes;
+  const auto target = m_clipboardStream->getEventTarget();
+  m_events->removeHandler(StreamInputReady, target);
+  m_events->removeHandler(StreamInputShutdown, target);
+  m_events->removeHandler(StreamInputFormatError, target);
+  m_events->removeHandler(StreamOutputError, target);
+  m_events->removeHandler(StreamOutputShutdown, target);
+  if (why != nullptr) {
+    LOG_INFO("diag: client \"%s\" clipboard data connection %s", getName().c_str(), why);
+    getServer()->onClipboardDataLost(this);
+  }
+  m_clipboardSync.reset();
+  m_clipboardStream->close();
+  delete m_clipboardStream;
+  m_clipboardStream = nullptr;
 }
 
 void ClientProxy1_6::grabClipboard(ClipboardID id)

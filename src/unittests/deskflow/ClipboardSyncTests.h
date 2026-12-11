@@ -22,6 +22,7 @@ private Q_SLOTS:
   void fitWithinDropsLargestNonText();
   void legacyConversion();
   void messagesAreSkippedWhenSyncIsOff();
+  void copyTimeTravelsWithTheItem();
 
 private:
   Log m_log;

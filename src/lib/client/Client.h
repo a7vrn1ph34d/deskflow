@@ -19,6 +19,7 @@
 #include "net/NetworkAddress.h"
 
 #include <climits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,7 @@ namespace deskflow {
 class Computer;
 }
 class ServerProxy;
+class ClipboardDataLink;
 class IDataSocket;
 class ISocketFactory;
 namespace deskflow {
@@ -201,6 +203,17 @@ public:
   void onClipboardV2Enabled();
   //! fork (clipboard v2): a clipboard item arrived from the server
   void setClipboardItem(ClipboardItemPtr item);
+  //! fork (clipboard v3): open the clipboard data connection with \p token
+  void startClipboardData(const std::string &token);
+  //! fork (clipboard v3): the server just sent the item with \p hash on the
+  //! data connection (kMsgDClipboardFence)
+  void onClipboardFence(const std::string &hash);
+  //! fork (clipboard v3): true if this key must wait for the item of the
+  //! last fence; the caller holds it and calls ServerProxy::releasePasteKey
+  //! once told to (at most ClipboardSync::kFenceMs later)
+  bool holdPasteKey(KeyID id, KeyModifierMask mask);
+  //! fork (clipboard v3): the shortcuts that paste (Ctrl/Super/Meta+V, Shift+Insert)
+  static bool isPasteShortcut(KeyID id, KeyModifierMask mask);
   void screensaver(bool activate) override;
   void resetOptions() override;
   void setOptions(const OptionsList &options) override;
@@ -210,6 +223,8 @@ private:
   void saveRelativeRestorePosition();
   void sendClipboard(ClipboardID);
   void writeClipboardItem(ClipboardItemPtr item); // fork (clipboard v2)
+  void handleClipboardItemReady(const Event &event); // fork (clipboard v2)
+  void releasePasteFence(const char *why);           // fork (clipboard v3)
   void sendEvent(deskflow::EventTypes);
   void sendConnectionFailedEvent(const char *msg);
   void setupConnecting();
@@ -252,6 +267,9 @@ private:
   bool m_sentClipboard[kClipboardEnd];
   bool m_clipboardV2 = false;        // fork: background clipboard sync with the server
   ClipboardHub m_clipboardHub{"client"}; // fork: clipboard v2
+  std::unique_ptr<ClipboardDataLink> m_clipboardData; // fork: clipboard v3 data connection
+  std::string m_fenceHash;                // fork: item the next paste key waits for
+  EventQueueTimer *m_fenceTimer = nullptr; // fork: set while a paste key waits
   IClipboard::Time m_timeClipboard[kClipboardEnd];
   std::string m_dataClipboard[kClipboardEnd];
   IEventQueue *m_events = nullptr;

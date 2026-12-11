@@ -64,8 +64,16 @@ public:
   void onLocalItem(ClipboardItemPtr item);
   //! An item received from \p peer
   void onPeerItem(PeerId peer, ClipboardItemPtr item);
-  //! Send the current item to \p peer (it just connected)
+  //! Send the current item to \p peer (it just connected), flagged
+  //! ClipboardItem::kOnConnect: both ends do this and each keeps whichever
+  //! item was copied last, so a copy made while apart is not overwritten
   void sendCurrentTo(PeerId peer);
+  //! Which item wins when both were copied in the same millisecond: the
+  //! client sets this so both ends settle on the server's
+  void setPeerWinsTie(bool peerWins)
+  {
+    m_peerWinsTie = peerWins;
+  }
 
   ClipboardItemPtr current() const
   {
@@ -86,4 +94,5 @@ private:
   size_t m_maxBytes = 0;
   std::map<PeerId, Send> m_peers;
   ClipboardItemPtr m_current;
+  bool m_peerWinsTie = false;
 };

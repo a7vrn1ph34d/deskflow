@@ -32,15 +32,28 @@ public:
   void setClipboardDirty(ClipboardID, bool) override;
   bool isClipboardV2() const override
   {
-    return m_clipboardSync != nullptr;
+    return m_clipboardAgreed;
   }
   void sendClipboardItem(ClipboardItemPtr item, bool urgent) override;
+
+  //! fork (clipboard v3): the connection that answered the hello with this
+  //! client's token; carries the clipboard from now on. Takes \p stream.
+  //! False if \p token is not this client's.
+  bool attachClipboardData(const std::string &token, deskflow::IStream *stream);
 
 protected:
   bool parseMessage(const uint8_t *code) override;
 
 private:
-  std::unique_ptr<ClipboardSync> m_clipboardSync; // fork: set once v2 is agreed
+  void handleClipboardData();
+  void detachClipboardData(const char *why);
+
+  // fork (clipboard v3): agreed on the input connection; the sync runs on the
+  // clipboard data connection while that is up
+  bool m_clipboardAgreed = false;
+  std::string m_clipboardToken;
+  deskflow::IStream *m_clipboardStream = nullptr;
+  std::unique_ptr<ClipboardSync> m_clipboardSync;
 
   IEventQueue *m_events;
   std::string m_clipboardDataCached;

@@ -636,6 +636,11 @@ std::string ArchNetworkWinsock::setLowLatencyQosOnSocket(ArchSocket)
   return {};
 }
 
+std::string ArchNetworkWinsock::setBestEffortQosOnSocket(ArchSocket)
+{
+  return {};
+}
+
 ArchNetAddress ArchNetworkWinsock::newAnyAddr(AddressFamily family)
 {
   ArchNetAddressImpl *addr = nullptr;

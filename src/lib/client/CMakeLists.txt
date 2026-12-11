@@ -6,6 +6,8 @@
 add_library(client STATIC
   Client.cpp
   Client.h
+  ClipboardDataLink.cpp
+  ClipboardDataLink.h
   ServerProxy.cpp
   ServerProxy.h
   ServerProxy1_7.cpp

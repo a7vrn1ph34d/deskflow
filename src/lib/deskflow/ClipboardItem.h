@@ -51,6 +51,9 @@ public:
     kTransient = 1u << 0, //!< org.nspasteboard.TransientType etc.: stays on this computer, keep out of history
     kConcealed = 1u << 1, //!< passwords (ConcealedType, x-kde-passwordManagerHint=secret): same
     kPaste = 1u << 2,     //!< sent right before a forwarded paste key (Handy)
+    //! wire only: the sender's current item, sent as the connection came up;
+    //! the receiver keeps whichever of the two was copied last
+    kOnConnect = 1u << 3,
   };
 
   struct Rep
@@ -119,6 +122,16 @@ public:
   //! Same content with other flags
   ClipboardItemPtr withFlags(uint32_t flags) const;
 
+  //! When it was copied, in ms since the Unix epoch: the build time for an
+  //! item built here, the sender's value for one received. 0 = unknown
+  //! (counts as older than any other).
+  int64_t copiedAtMs() const
+  {
+    return m_copiedAtMs;
+  }
+  //! Same content and flags, copied at \p ms
+  ClipboardItemPtr withCopiedAt(int64_t ms) const;
+
   //! \p item if it fits \p maxBytes (0 = no limit); otherwise a copy without
   //! the largest non-text reps until it fits; nullptr if even the text does
   //! not. \p dropped receives a description of what was left out.
@@ -143,5 +156,6 @@ private:
   std::string m_wire;
   std::vector<Rep> m_reps;
   uint32_t m_flags = 0;
+  int64_t m_copiedAtMs = 0;
   std::string m_hash;
 };

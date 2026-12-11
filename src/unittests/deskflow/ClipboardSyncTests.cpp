@@ -8,9 +8,12 @@
 
 #include "deskflow/Clipboard.h"
 #include "deskflow/ClipboardSync.h"
+#include "deskflow/ProtocolTypes.h"
+#include "deskflow/ProtocolUtil.h"
 #include "io/IStream.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -136,7 +139,7 @@ void ClipboardSyncTests::initTestCase()
 void ClipboardSyncTests::windowLimitsBytesInFlight()
 {
   Connection c;
-  const auto item = makeItem(200 * 1024, "hello");
+  const auto item = makeItem(600 * 1024, "hello");
   c.a.send(item);
   // before any acknowledgement: offer + at most one window of data (+ headers)
   QVERIFY(c.aToB.pending() <= ClipboardSync::kWindowBytes + 1024);
@@ -283,10 +286,19 @@ void ClipboardSyncTests::legacyConversion()
 
 void ClipboardSyncTests::messagesAreSkippedWhenSyncIsOff()
 {
-  // a peer on another version streams an item although this end keeps the
-  // old protocol: every message is read off whole, the bytes after it stay
+  // an older fork build (version 2) streams an item on the input connection
+  // although this end keeps the old protocol there: every message is read
+  // off whole, the bytes after it stay
   Connection c;
-  c.a.send(makeItem(40000, "skipped"));
+  const std::string hash(32, 'h');
+  const std::string chunk(16384, 'c');
+  ProtocolUtil::writef(&c.aStream, kMsgDClipboardOfferV2, 1u, 0u, 20000u, &hash);
+  ProtocolUtil::writef(
+      &c.aStream, kMsgDClipboardChunk, 1u, static_cast<uint32_t>(chunk.size()),
+      reinterpret_cast<const uint8_t *>(chunk.data())
+  );
+  ProtocolUtil::writef(&c.aStream, kMsgDClipboardCancel, 1u);
+  ProtocolUtil::writef(&c.aStream, kMsgDClipboardAck, 1u, 16384u);
   c.aToB.bytes.append("NEXT"); // stands in for whatever the peer sends next
   uint8_t code[4];
   int skipped = 0;
@@ -295,13 +307,34 @@ void ClipboardSyncTests::messagesAreSkippedWhenSyncIsOff()
     QVERIFY(ClipboardSync::skipMessage(&c.bStream, code));
     ++skipped;
   }
-  QVERIFY(skipped >= 2); // the offer and at least one chunk
+  QCOMPARE(skipped, 4);
   c.bStream.read(code, 4);
   QCOMPARE(std::string(reinterpret_cast<char *>(code), 4), std::string("NEXT"));
   QVERIFY(c.receivedByB.empty());
 
   const uint8_t other[4] = {'D', 'M', 'M', 'V'};
   QVERIFY(!ClipboardSync::skipMessage(&c.bStream, other));
+}
+
+void ClipboardSyncTests::copyTimeTravelsWithTheItem()
+{
+  const auto before = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::system_clock::now().time_since_epoch()
+  )
+                          .count();
+  const auto built = makeItem(0, "when");
+  QVERIFY(built->copiedAtMs() >= before);
+  QCOMPARE(built->withFlags(ClipboardItem::kPaste)->copiedAtMs(), built->copiedAtMs());
+  QCOMPARE(ClipboardItem::fitWithin(makeItem(50000, "fit")->withCopiedAt(42), 1000)->copiedAtMs(), int64_t{42});
+  QCOMPARE(ClipboardItem::parse(built->serialize(), 0)->copiedAtMs(), int64_t{0}); // unknown
+
+  // a time past 32 bits, so both halves of the offer field are checked
+  const int64_t copiedAt = 0x1'8765'4321LL;
+  Connection c;
+  c.a.send(makeItem(30000, "timed")->withCopiedAt(copiedAt));
+  c.settle();
+  QCOMPARE(c.receivedByB.size(), size_t{1});
+  QCOMPARE(c.receivedByB[0]->copiedAtMs(), copiedAt);
 }
 
 QTEST_MAIN(ClipboardSyncTests)

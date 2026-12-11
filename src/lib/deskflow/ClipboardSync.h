@@ -6,13 +6,14 @@
 
 // fork: clipboard v2 -- background clipboard sync that never holds up input.
 //
-// One ClipboardSync lives on each end of a connection once both ends sent
-// kMsgCClipboardV2. A clipboard item (ClipboardItem::serialize() bytes) is announced
+// One ClipboardSync lives on each end of the clipboard data connection, a
+// second connection next to the input one (version 3, see kMsgCClipboardToken). A clipboard item (ClipboardItem::serialize() bytes) is announced
 // with kMsgDClipboardOffer and streamed in kMsgDClipboardChunk pieces of at most
 // kChunkBytes. The sender keeps at most kWindowBytes unacknowledged on the wire
-// (the receiver answers every chunk with kMsgDClipboardAck), so a key or mouse
-// message written to the same TCP stream waits behind at most that much
-// clipboard data. A newer item cancels the one still in flight
+// (the receiver answers every chunk with kMsgDClipboardAck): that bounds memory
+// and how much a newer item waits behind. Version 2 shared the input
+// connection, where the window also bounded how long a key waited (48 KB).
+// A newer item cancels the one still in flight
 // (kMsgDClipboardCancel). See docs/clipboard-design.md in the outer project.
 
 #pragma once
@@ -46,12 +47,14 @@ class ClipboardSync
 {
 public:
   static constexpr uint32_t kChunkBytes = 16 * 1024;
-  static constexpr uint32_t kWindowBytes = 48 * 1024;
+  static constexpr uint32_t kWindowBytes = 256 * 1024;
   //! 2: items are MIME-typed (ClipboardItem). Version 1 (IClipboard::marshall
   //! bytes) was a prototype that never shipped. Both ends use background sync
   //! only when their versions are equal; otherwise they keep the old
   //! clipboard protocol (the payloads differ, the message framing does not).
-  static constexpr uint16_t kVersion = 2;
+  static constexpr uint16_t kVersion = 3; // 3: separate data connection, copy time, paste fence
+  //! Longest a paste key waits for its item (kMsgDClipboardFence)
+  static constexpr int kFenceMs = 1000;
 
   using ItemHandler = std::function<void(ClipboardItemPtr)>;
 
@@ -113,6 +116,7 @@ private:
   uint32_t m_inSize = 0;
   uint32_t m_inReceived = 0;
   uint32_t m_inFlags = 0;
+  int64_t m_inCopiedAtMs = 0;
   std::string m_inHash;
   std::string m_inData;
   std::chrono::steady_clock::time_point m_inStart;

@@ -30,6 +30,7 @@ class PrimaryClient;
 class InputFilter;
 namespace deskflow {
 class Computer;
+class IStream;
 }
 class IEventQueue;
 class Thread;
@@ -207,8 +208,17 @@ public:
   //! primary's clipboard and forwarded to the other v2 clients.
   void onClipboardItem(BaseClientProxy *from, ClipboardItemPtr item);
 
-  //! fork (clipboard v2): \p client just enabled clipboard v2
+  //! fork (clipboard v2): \p client's clipboard sync is up (v3: its
+  //! clipboard data connection connected)
   void onClipboardV2Client(BaseClientProxy *client);
+
+  //! fork (clipboard v3): \p client's clipboard data connection went away;
+  //! it reconnects on its own
+  void onClipboardDataLost(BaseClientProxy *client);
+
+  //! fork (clipboard v3): a new connection said hello with \p token; hands
+  //! \p stream to the client it belongs to. False (stream not taken) if none.
+  bool attachClipboardData(const std::string &token, deskflow::IStream *stream);
 
   //! fork (clipboard v2): the primary computer reads and writes clipboard
   //! items, so clients may switch to clipboard v2

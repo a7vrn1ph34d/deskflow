@@ -452,6 +452,16 @@ bool ArchNetworkBSD::setReuseAddrOnSocket(ArchSocket s, bool reuse)
 
 std::string ArchNetworkBSD::setLowLatencyQosOnSocket(ArchSocket s)
 {
+  return setQosOnSocket(s, true);
+}
+
+std::string ArchNetworkBSD::setBestEffortQosOnSocket(ArchSocket s)
+{
+  return setQosOnSocket(s, false);
+}
+
+std::string ArchNetworkBSD::setQosOnSocket(ArchSocket s, bool lowLatency)
+{
   if (s == nullptr) {
     return "no socket";
   }
@@ -475,14 +485,15 @@ std::string ArchNetworkBSD::setLowLatencyQosOnSocket(ArchSocket s)
   // clipboard transfers, which could overflow the short voice queue and cost
   // drops plus TCP retransmits. RV maps to AC_VI, still well ahead of best
   // effort. Set before IP_TOS so the explicit DSCP below is what goes out.
-  int serviceType = NET_SERVICE_TYPE_RV;
+  int serviceType = lowLatency ? NET_SERVICE_TYPE_RV : NET_SERVICE_TYPE_BE;
   if (setsockopt(s->m_fd, SOL_SOCKET, SO_NET_SERVICE_TYPE, &serviceType, sizeof(serviceType)) == -1) {
     fail("SO_NET_SERVICE_TYPE");
   }
 #endif
 
-  // DSCP EF (46) in the top six bits of the TOS / traffic class byte
-  const int tos = 0xB8;
+  // DSCP EF (46) in the top six bits of the TOS / traffic class byte;
+  // best effort is 0 (fork: the clipboard data connection)
+  const int tos = lowLatency ? 0xB8 : 0;
   struct sockaddr_storage local = {};
   auto len = static_cast<socklen_t>(sizeof(local));
   int family = AF_INET;

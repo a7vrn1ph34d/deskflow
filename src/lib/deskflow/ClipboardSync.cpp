@@ -47,7 +47,7 @@ bool ClipboardSync::skipMessage(deskflow::IStream *stream, const uint8_t *code)
   std::string data;
   bool ok = false;
   if (memcmp(code, kMsgDClipboardOffer, 4) == 0)
-    ok = ProtocolUtil::readf(stream, kMsgDClipboardOffer + 4, &a, &b, &c, &data);
+    ok = ProtocolUtil::readf(stream, kMsgDClipboardOfferV2 + 4, &a, &b, &c, &data);
   else if (memcmp(code, kMsgDClipboardChunk, 4) == 0)
     ok = ProtocolUtil::readf(stream, kMsgDClipboardChunkRead + 4, &a, &data);
   else if (memcmp(code, kMsgDClipboardAck, 4) == 0)
@@ -91,8 +91,9 @@ void ClipboardSync::send(ClipboardItemPtr item, bool urgent)
 
   LOG_INFO("diag: clipboard #%u to \"%s\": %s%s", m_outSeq, m_peer.c_str(), m_out->describe().c_str(),
            urgent ? " (urgent)" : "");
+  const auto copiedAt = static_cast<uint64_t>(m_out->copiedAtMs());
   ProtocolUtil::writef(m_stream, kMsgDClipboardOffer, m_outSeq, m_out->flags(), static_cast<uint32_t>(m_out->size()),
-                       &m_out->hash());
+                       &m_out->hash(), static_cast<uint32_t>(copiedAt >> 32), static_cast<uint32_t>(copiedAt));
   pump();
 }
 
@@ -135,7 +136,9 @@ void ClipboardSync::recvOffer()
   uint32_t flags = 0;
   uint32_t size = 0;
   std::string hash;
-  if (!ProtocolUtil::readf(m_stream, kMsgDClipboardOffer + 4, &seq, &flags, &size, &hash)) {
+  uint32_t copiedHigh = 0;
+  uint32_t copiedLow = 0;
+  if (!ProtocolUtil::readf(m_stream, kMsgDClipboardOffer + 4, &seq, &flags, &size, &hash, &copiedHigh, &copiedLow)) {
     LOG_ERR("invalid clipboard offer from \"%s\"", m_peer.c_str());
     return;
   }
@@ -146,6 +149,7 @@ void ClipboardSync::recvOffer()
 
   m_inSeq = seq;
   m_inFlags = flags;
+  m_inCopiedAtMs = static_cast<int64_t>((static_cast<uint64_t>(copiedHigh) << 32) | copiedLow);
   m_inSize = size;
   m_inHash = std::move(hash);
   m_inData.clear();
@@ -208,6 +212,9 @@ void ClipboardSync::recvChunk()
 
   auto item = ClipboardItem::parse(std::move(m_inData), m_inFlags);
   m_inData.clear();
+  if (item) {
+    item = item->withCopiedAt(m_inCopiedAtMs);
+  }
   if (!item) {
     LOG_ERR("clipboard #%u from \"%s\" is malformed, dropping it", seq, m_peer.c_str());
     return;

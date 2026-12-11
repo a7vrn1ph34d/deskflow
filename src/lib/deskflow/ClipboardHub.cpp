@@ -35,7 +35,7 @@ void ClipboardHub::sendCurrentTo(PeerId peer)
   if (!m_current)
     return;
   if (auto it = m_peers.find(peer); it != m_peers.end() && it->second)
-    it->second(m_current, false);
+    it->second(m_current->withFlags(m_current->flags() | ClipboardItem::kOnConnect), false);
 }
 
 void ClipboardHub::accept(PeerId from, ClipboardItemPtr item)
@@ -53,6 +53,21 @@ void ClipboardHub::accept(PeerId from, ClipboardItemPtr item)
   }
 
   const char *source = from == nullptr ? "this computer" : "a peer";
+  if (item->flags() & ClipboardItem::kOnConnect) {
+    // the peer's current item as the connection came up: keep ours if it
+    // was copied later (a copy made here while the two were apart)
+    const bool oursIsNewer = m_current && m_current->hash() != item->hash() &&
+                             (m_current->copiedAtMs() > item->copiedAtMs() ||
+                              (m_current->copiedAtMs() == item->copiedAtMs() && !m_peerWinsTie));
+    if (oursIsNewer) {
+      LOG_INFO(
+          "diag: clipboard (%s) on connect: keeping ours (copied %lld ms later) over the peer's %s", m_name.c_str(),
+          static_cast<long long>(m_current->copiedAtMs() - item->copiedAtMs()), item->describe().c_str()
+      );
+      return;
+    }
+    item = item->withFlags(item->flags() & ~ClipboardItem::kOnConnect);
+  }
   if (m_current && m_current->hash() == item->hash()) {
     // a repeat, or our own write coming back from the system clipboard
     LOG_DEBUG("clipboard (%s) from %s unchanged", m_name.c_str(), source);

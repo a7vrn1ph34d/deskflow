@@ -21,6 +21,7 @@ private Q_SLOTS:
   void pasteItemIsUrgent();
   void localTransientItemStaysHere();
   void recorderSeesAcceptedItems();
+  void onConnectKeepsTheNewerItem();
 
 private:
   Log m_log;

@@ -97,6 +97,12 @@ std::string clipboardFormats(const Clipboard &clipboard)
 
 void ServerProxy::handleData()
 {
+  // fork: while a paste key waits for its clipboard item, later messages
+  // stay buffered (releasePasteKey() reads on)
+  if (m_pasteKeyHeld) {
+    return;
+  }
+
   // handle messages until there are no more.  first read message code.
   uint8_t code[4];
   uint32_t n = m_stream->read(code, 4);
@@ -147,6 +153,12 @@ void ServerProxy::handleData()
       return;
     }
 
+    // fork: a held paste key waits for its clipboard item; what follows it
+    // stays buffered until releasePasteKey()
+    if (m_pasteKeyHeld) {
+      break;
+    }
+
     // next message
     n = m_stream->read(code, 4);
   }
@@ -156,9 +168,10 @@ void ServerProxy::handleData()
 
 bool ServerProxy::handleClipboardV2Message(const uint8_t *code)
 {
-  // fork: clipboard v2 (deskflow/ClipboardSync.h). The server answers
-  // kMsgCClipboardV2 and sends its clipboard right away, which can arrive
-  // before the handshake is complete, so both parsers call this first.
+  // fork: clipboard v3 (deskflow/ClipboardSync.h). The server answers
+  // kMsgCClipboardV2 and its token right away, which can arrive before the
+  // handshake is complete, so both parsers call this first. The clipboard
+  // itself runs on the data connection (ClipboardDataLink).
   if (memcmp(code, kMsgCClipboardV2, 4) == 0) {
     uint16_t version = 0;
     ProtocolUtil::readf(m_stream, kMsgCClipboardV2 + 4, &version);
@@ -169,19 +182,34 @@ bool ServerProxy::handleClipboardV2Message(const uint8_t *code)
       );
       return true;
     }
-    if (!m_clipboardSync) {
+    if (!m_clipboardAgreed) {
       LOG_INFO("server syncs the clipboard in the background (v%d)", version);
-      m_clipboardSync = std::make_unique<ClipboardSync>(m_stream, "server");
-      m_clipboardSync->setItemHandler([this](ClipboardItemPtr item) { m_client->setClipboardItem(std::move(item)); });
+      m_clipboardAgreed = true;
       m_client->onClipboardV2Enabled();
     }
     return true;
   }
-  if (m_clipboardSync && ClipboardSync::isV2Message(code)) {
-    m_clipboardSync->setMaxBytes(m_client->getMaximumClipboardReceiveSizeBytes());
-    return m_clipboardSync->handleMessage(code);
+  if (memcmp(code, kMsgCClipboardToken, 4) == 0) {
+    std::string token;
+    if (!ProtocolUtil::readf(m_stream, kMsgCClipboardToken + 4, &token)) {
+      return false;
+    }
+    if (m_clipboardAgreed) {
+      m_client->startClipboardData(token);
+    }
+    return true;
+  }
+  if (memcmp(code, kMsgDClipboardFence, 4) == 0) {
+    std::string hash;
+    if (!ProtocolUtil::readf(m_stream, kMsgDClipboardFence + 4, &hash)) {
+      return false;
+    }
+    m_client->onClipboardFence(hash);
+    return true;
   }
   if (ClipboardSync::isV2Message(code)) {
+    // clipboard data on the input connection: only an older fork build
+    // sends that; read it off and drop it
     return ClipboardSync::skipMessage(m_stream, code);
   }
   return false;
@@ -443,11 +471,16 @@ bool ServerProxy::onGrabClipboard(ClipboardID id)
   return true;
 }
 
-void ServerProxy::sendClipboardItem(ClipboardItemPtr item, size_t maxBytes)
+void ServerProxy::releasePasteKey()
 {
-  if (m_clipboardSync) {
-    m_clipboardSync->setMaxBytes(maxBytes);
-    m_clipboardSync->send(std::move(item), false);
+  if (!m_pasteKeyHeld) {
+    return;
+  }
+  m_pasteKeyHeld = false;
+  m_client->keyDown(m_heldKey.id, m_heldKey.mask, m_heldKey.button, m_heldKey.lang);
+  // messages that came in behind the paste key are still buffered
+  if (m_stream->isReady()) {
+    m_events->addEvent(Event(EventTypes::StreamInputReady, m_stream->getEventTarget()));
   }
 }
 
@@ -678,6 +711,13 @@ void ServerProxy::keyDown(uint16_t id, uint16_t mask, uint16_t button, const std
   if (id2 != static_cast<KeyID>(id) || mask2 != static_cast<KeyModifierMask>(mask))
     LOG_VERBOSE("key down translated to id=0x%08x, mask=0x%04x", id2, mask2);
 
+  // fork (clipboard v3): a paste key that overtook its clipboard item waits
+  // for it; nothing after it is read until then, so the order stays
+  if (m_client->holdPasteKey(id2, mask2)) {
+    m_heldKey = {id2, mask2, button, lang};
+    m_pasteKeyHeld = true;
+    return;
+  }
   m_client->keyDown(id2, mask2, button, lang);
 }
 

@@ -89,6 +89,7 @@ public:
   void setKeepAliveOnSocket(ArchSocket, bool keepAlive) override;
   bool setReuseAddrOnSocket(ArchSocket, bool reuse) override;
   std::string setLowLatencyQosOnSocket(ArchSocket) override;
+  std::string setBestEffortQosOnSocket(ArchSocket) override;
   ArchNetAddress newAnyAddr(AddressFamily) override;
   ArchNetAddress copyAddr(ArchNetAddress) override;
   std::vector<ArchNetAddress> nameToAddr(const std::string &) override;
@@ -102,6 +103,7 @@ public:
   bool isEqualAddr(ArchNetAddress, ArchNetAddress) override;
 
 private:
+  std::string setQosOnSocket(ArchSocket, bool lowLatency);
   const int *getUnblockPipe();
   const int *getUnblockPipeForThread(ArchThread);
   void setBlockingOnSocket(int fd, bool blocking) const;

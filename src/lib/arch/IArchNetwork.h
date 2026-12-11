@@ -257,6 +257,8 @@ public:
   lists the ones that failed (empty when all succeeded).
   */
   virtual std::string setLowLatencyQosOnSocket(ArchSocket) = 0;
+  //! fork: undo setLowLatencyQosOnSocket (best effort); same return value
+  virtual std::string setBestEffortQosOnSocket(ArchSocket) = 0;
 
   //! Create an "any" network address
   virtual ArchNetAddress newAnyAddr(AddressFamily) = 0;
