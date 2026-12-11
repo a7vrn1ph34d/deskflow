@@ -32,6 +32,8 @@ class CoreProcess : public QObject
   Q_OBJECT
 
 public:
+  //! fork: a clipboard history command for the core; false when it is not running
+  bool sendClipboardCommand(const QString &command, const QString &args = QString());
   enum class Error
   {
     AddressMissing,
@@ -94,6 +96,8 @@ Q_SIGNALS:
   void retryIn(int seconds);
   void peerFingerprint(const QString &fingerprint);
   void missingKeyboardLayouts(const QString &layouts);
+  //! fork: clipboard history messages from the core (clip*)
+  void clipboardMessage(const QString &command, const QString &args);
 
 private Q_SLOTS:
   void onProcessFinished(int exitCode, QProcess::ExitStatus);

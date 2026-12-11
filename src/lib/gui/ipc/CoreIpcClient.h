@@ -20,6 +20,8 @@ public:
   explicit CoreIpcClient(QObject *parent = nullptr);
 
   void sendStop();
+  //! fork: a command with arguments (clipboard history: clip*)
+  void sendCommand(const QString &command, const QString &args);
 
 Q_SIGNALS:
   void commandReceived(const QString &command, const QString &args);

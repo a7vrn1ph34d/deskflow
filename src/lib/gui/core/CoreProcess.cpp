@@ -624,6 +624,16 @@ void CoreProcess::setProcessState(ProcessState state)
   Q_EMIT processStateChanged(state);
 }
 
+bool CoreProcess::sendClipboardCommand(const QString &command, const QString &args)
+{
+  if (m_coreIpcClient == nullptr || !m_coreIpcClient->isConnected()) {
+    qWarning("clipboard history: the core is not running, %s not sent", qPrintable(command));
+    return false;
+  }
+  m_coreIpcClient->sendCommand(command, args);
+  return true;
+}
+
 void CoreProcess::onCoreIpcMessageReceived(const QString &command, const QString &args)
 {
   if (command == "connectionState") {
@@ -662,6 +672,8 @@ void CoreProcess::onCoreIpcMessageReceived(const QString &command, const QString
     Q_EMIT peerFingerprint(args);
   } else if (command == "missingKeyboardLayouts") {
     Q_EMIT missingKeyboardLayouts(args);
+  } else if (command.startsWith(QStringLiteral("clip"))) {
+    Q_EMIT clipboardMessage(command, args);
   }
 }
 

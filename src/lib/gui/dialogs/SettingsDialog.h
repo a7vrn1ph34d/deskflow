@@ -12,6 +12,9 @@
 #include "gui/config/ServerConfig.h"
 
 class SettingsDialogButtonBox;
+namespace deskflow::gui::clipboard {
+class ClipboardSettingsPage;
+}
 
 namespace Ui {
 class SettingsDialog;
@@ -28,6 +31,8 @@ public:
 
 Q_SIGNALS:
   void requestRemoveAllSettings();
+  //! fork: import Maccy's clipboard history (the core does it)
+  void importMaccyRequested(const QString &path);
 
 protected:
   void changeEvent(QEvent *e) override;
@@ -87,4 +92,5 @@ private:
   std::unique_ptr<Ui::SettingsDialog> ui;
   const ServerConfig &m_serverConfig;
   SettingsDialogButtonBox *m_buttonBox = nullptr;
+  deskflow::gui::clipboard::ClipboardSettingsPage *m_clipboardPage = nullptr;
 };

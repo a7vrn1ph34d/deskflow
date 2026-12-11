@@ -27,6 +27,7 @@ add_library(common STATIC
   NetworkProtocol.h
   PlatformInfo.h
   Settings.h
+  ClipboardHistoryDir.h
   Settings.cpp
   QSettingsProxy.cpp
   QSettingsProxy.h

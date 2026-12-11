@@ -7,6 +7,7 @@
  */
 
 #include "SettingsDialog.h"
+#include "gui/clipboard/ClipboardSettingsPage.h"
 #include "common/LogLevel.h"
 #include "common/PlatformInfo.h"
 #include "ui_SettingsDialog.h"
@@ -28,7 +29,8 @@ SettingsDialog::SettingsDialog(QWidget *parent, const ServerConfig &serverConfig
     : QDialog(parent),
       ui{std::make_unique<Ui::SettingsDialog>()},
       m_serverConfig(serverConfig),
-      m_buttonBox{new SettingsDialogButtonBox(this)}
+      m_buttonBox{new SettingsDialogButtonBox(this)},
+      m_clipboardPage{new clipboard::ClipboardSettingsPage(this)}
 {
 
   ui->setupUi(this);
@@ -72,6 +74,11 @@ SettingsDialog::SettingsDialog(QWidget *parent, const ServerConfig &serverConfig
       !interface.isEmpty() && (ui->comboInterface->findData(interface) == -1)) {
     ui->comboInterface->addItem(interface, interface);
   }
+
+  // fork: clipboard history
+  ui->tabWidget->addTab(m_clipboardPage, tr("Clipboard"));
+  connect(m_clipboardPage, &clipboard::ClipboardSettingsPage::modified, this, &SettingsDialog::setButtonBoxEnabledButtons);
+  connect(m_clipboardPage, &clipboard::ClipboardSettingsPage::importMaccy, this, &SettingsDialog::importMaccyRequested);
 
   loadFromConfig();
   logLevelChanged();
@@ -220,6 +227,7 @@ void SettingsDialog::updateText()
 
 void SettingsDialog::accept()
 {
+  m_clipboardPage->save();
   Settings::setValue(Settings::Core::Port, ui->sbPort->value());
   Settings::setValue(Settings::Core::Interface, ui->comboInterface->currentData());
   Settings::setValue(Settings::Log::Level, ui->comboLogLevel->currentData());
@@ -302,6 +310,7 @@ void SettingsDialog::loadFromConfig()
     m_interfaceSetOnLoad = true;
   }
 
+  m_clipboardPage->load();
   qDebug() << "load from config done";
 
   updateControls();
@@ -448,7 +457,7 @@ bool SettingsDialog::isModified() const
 
   if (!ignoreInterface)
     modified = modified || ui->comboInterface->currentText() != Settings::value(Settings::Core::Interface).toString();
-  return modified;
+  return modified || m_clipboardPage->isModified();
 }
 
 bool SettingsDialog::isDefault() const
@@ -480,12 +489,13 @@ bool SettingsDialog::isDefault() const
       (ui->lineCommandExit->text() == Settings::defaultValue(Settings::Core::ComputerExitCommand).toString()) &&
       (ui->cbRunEnterCommand->isChecked() == Settings::defaultValue(Settings::Core::EnableEnterCommand).toBool()) &&
       (ui->cbRunExitCommand->isChecked() == Settings::defaultValue(Settings::Core::EnableExitCommand).toBool()) &&
-      (ui->comboLanguage->currentText() == "English")
+      (ui->comboLanguage->currentText() == "English") && m_clipboardPage->isDefault()
   );
 }
 
 void SettingsDialog::resetToDefault()
 {
+  m_clipboardPage->loadDefaults();
   ui->sbPort->setValue(Settings::defaultValue(Settings::Core::Port).toInt());
   ui->comboLogLevel->setCurrentIndex(
       static_cast<int>(LogLevel::fromOption(Settings::defaultValue(Settings::Log::Level).toString()))

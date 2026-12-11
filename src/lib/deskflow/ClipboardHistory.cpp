@@ -6,6 +6,8 @@
 
 #include "deskflow/ClipboardHistory.h"
 
+#include "common/ClipboardHistoryDir.h"
+
 #include "base/Log.h"
 
 #include <QBuffer>
@@ -115,18 +117,12 @@ ClipboardHistory::~ClipboardHistory()
 
 QString ClipboardHistory::defaultDir()
 {
-#ifdef __APPLE__
-  return QDir::homePath() + QStringLiteral("/Library/Application Support/Deskflow/clipboard");
-#else
-  const auto xdg = qEnvironmentVariable("XDG_DATA_HOME");
-  const auto base = xdg.isEmpty() ? QDir::homePath() + QStringLiteral("/.local/share") : xdg;
-  return base + QStringLiteral("/deskflow/clipboard");
-#endif
+  return deskflow::clipboard::historyDir();
 }
 
 QString ClipboardHistory::databasePath(const QString &dir)
 {
-  return dir + QStringLiteral("/history.sqlite");
+  return deskflow::clipboard::historyDatabase(dir);
 }
 
 bool ClipboardHistory::open(const QString &dir)

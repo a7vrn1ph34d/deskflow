@@ -8,6 +8,8 @@
  */
 
 #include "MainWindow.h"
+#include "gui/clipboard/ClipboardPopup.h"
+#include "gui/clipboard/HistoryModel.h"
 #include "ui_MainWindow.h"
 
 #include "Diagnostic.h"
@@ -132,6 +134,7 @@ MainWindow::MainWindow()
   setupControls();
   updateText();
   connectSlots();
+  setupClipboardHistory();
   setupTrayIcon();
   updateComputerName();
   setHelpFilePath();
@@ -304,7 +307,7 @@ void MainWindow::connectSlots()
   connect(m_statusBar, &StatusBar::requestUpdateVersion, this, &MainWindow::openGetNewVersionUrl);
   connect(&m_versionChecker, &VersionChecker::updateFound, m_statusBar, &StatusBar::updateFound);
 
-  connect(m_guiDupeChecker, &QLocalServer::newConnection, this, &MainWindow::showAndActivate);
+  connect(m_guiDupeChecker, &QLocalServer::newConnection, this, &MainWindow::handleGuiInstance);
 
   connect(ui->btnEditName, &QPushButton::clicked, this, &MainWindow::showHostNameEditor);
 
@@ -469,6 +472,14 @@ void MainWindow::openGetNewVersionUrl() const
 void MainWindow::openSettings()
 {
   auto dialog = SettingsDialog(this, m_serverConfig);
+  connect(&dialog, &SettingsDialog::importMaccyRequested, this, [this](const QString &path) {
+    const auto arg = QString::fromLatin1(
+        path.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)
+    );
+    if (!m_coreProcess.sendClipboardCommand(QStringLiteral("clipImportMaccy"), arg)) {
+      QMessageBox::information(this, kAppName, tr("Start %1 first: the history is kept by its core.").arg(kAppName));
+    }
+  });
 
   connect(&dialog, &SettingsDialog::requestRemoveAllSettings, this, &MainWindow::clearSettings, Qt::UniqueConnection);
   if (dialog.exec() == QDialog::Accepted) {
@@ -684,6 +695,8 @@ void MainWindow::createMenuBar()
 void MainWindow::setupTrayIcon()
 {
   auto trayMenu = new QMenu(this);
+  trayMenu->addMenu(m_clipMenu);
+  trayMenu->addSeparator();
   trayMenu->addActions(
       {m_actionStartCore, m_actionRestartCore, m_actionStopCore, m_actionMinimize, m_actionRestore, m_actionTrayQuit}
   );
@@ -1326,4 +1339,128 @@ bool MainWindow::canRunCore() const
   const bool isServer = mode == Settings::CoreMode::Server;
   const bool isClient = mode == Settings::CoreMode::Client;
   return ((isServer || isClient) && (isClient && !ui->lineHostname->text().isEmpty()) || isServer);
+}
+
+// fork: clipboard history
+
+void MainWindow::setupClipboardHistory()
+{
+  using namespace deskflow::gui::clipboard;
+  m_clipHistory = new HistoryModel(this);
+  m_clipPopup = new ClipboardPopup(m_clipHistory, nullptr);
+  connect(this, &QObject::destroyed, m_clipPopup, &QObject::deleteLater);
+
+  const auto send = [this](const QString &command, const QString &args) {
+    m_coreProcess.sendClipboardCommand(command, args);
+  };
+  connect(m_clipPopup, &ClipboardPopup::choose, this, [send](const QString &id, int mode) {
+    send(QStringLiteral("clipCopy"), QStringLiteral("%1:%2").arg(id).arg(mode));
+  });
+  connect(m_clipPopup, &ClipboardPopup::removeEntry, this, [send](const QString &id) {
+    send(QStringLiteral("clipDelete"), id);
+  });
+  connect(m_clipPopup, &ClipboardPopup::pinEntry, this, [send](const QString &id, bool pin) {
+    send(QStringLiteral("clipPin"), QStringLiteral("%1:%2").arg(id).arg(pin ? 1 : 0));
+  });
+  connect(m_clipPopup, &ClipboardPopup::clearHistory, this, [send](bool includePinned) {
+    send(QStringLiteral("clipClear"), includePinned ? QStringLiteral("1") : QStringLiteral("0"));
+  });
+  connect(m_clipPopup, &ClipboardPopup::pasteKeyRequested, this, [send] { send(QStringLiteral("clipPasteKey"), {}); });
+  connect(m_clipPopup, &ClipboardPopup::openSettings, this, [this] {
+    showAndActivate();
+    openSettings();
+  });
+  connect(&m_coreProcess, &CoreProcess::clipboardMessage, this, &MainWindow::handleClipboardMessage);
+
+  m_clipMenu = new QMenu(tr("Clipboard history"), this);
+  connect(m_clipMenu, &QMenu::aboutToShow, this, &MainWindow::rebuildClipboardMenu);
+  rebuildClipboardMenu(); // a menu with no actions is not shown as a submenu
+}
+
+void MainWindow::rebuildClipboardMenu()
+{
+  constexpr int kRecent = 10;
+  constexpr int kTitleChars = 50;
+  m_clipMenu->clear();
+  m_clipMenu->addAction(tr("Show clipboard history…"), this, [this] { showClipboardHistory(); });
+  m_clipMenu->addSeparator();
+  m_clipHistory->reloadIfStale();
+  int shown = 0;
+  for (const auto &entry : m_clipHistory->entries()) {
+    if (entry.pinned)
+      continue;
+    if (++shown > kRecent)
+      break;
+    QString text = entry.isImage() ? tr("[image]") : entry.title.simplified();
+    if (text.size() > kTitleChars)
+      text = text.left(kTitleChars - 1) + QChar(0x2026);
+    auto *action = m_clipMenu->addAction(text.replace('&', QStringLiteral("&&")));
+    if (entry.isImage())
+      action->setIcon(QIcon(QPixmap::fromImage(entry.thumb)));
+    const auto id = entry.id;
+    connect(action, &QAction::triggered, this, [this, id] {
+      m_coreProcess.sendClipboardCommand(QStringLiteral("clipCopy"), QStringLiteral("%1:0").arg(id));
+    });
+  }
+  if (shown == 0)
+    m_clipMenu->addAction(tr("(empty)"))->setEnabled(false);
+}
+
+void MainWindow::showClipboardHistory(const QString &activationToken)
+{
+#ifdef Q_OS_LINUX
+  // Qt's Wayland plugin activates with the token it finds here
+  if (!activationToken.isEmpty())
+    qputenv("XDG_ACTIVATION_TOKEN", activationToken.toUtf8());
+#else
+  Q_UNUSED(activationToken)
+#endif
+  m_clipPopup->open();
+}
+
+void MainWindow::handleClipboardMessage(const QString &command, const QString &args)
+{
+  if (command == QStringLiteral("clipHistoryChanged")) {
+    m_clipHistory->markStale();
+    if (m_clipPopup->isVisible())
+      m_clipHistory->reload();
+  } else if (command == QStringLiteral("clipHistoryShow")) {
+    m_clipPopup->toggle();
+  } else if (command == QStringLiteral("clipReady")) {
+    const auto parts = args.split(':');
+    m_clipPopup->onReady(parts.value(0), parts.value(1).toInt());
+  } else if (command == QStringLiteral("clipFailed")) {
+    m_clipPopup->onFailed(args);
+  } else if (command == QStringLiteral("clipImported")) {
+    m_trayIcon->showMessage(kAppName, tr("Imported %1 entries from Maccy").arg(args.toInt()));
+  }
+}
+
+void MainWindow::handleGuiInstance()
+{
+  // another "deskflow" was started: it either just connects (show this
+  // window) or sends one line ("clipboard-history [activation token]")
+  while (auto *socket = m_guiDupeChecker->nextPendingConnection()) {
+    auto handled = std::make_shared<bool>(false);
+    auto readLine = [this, socket, handled] {
+      if (*handled || !socket->canReadLine())
+        return;
+      *handled = true;
+      const auto parts = QString::fromUtf8(socket->readLine()).trimmed().split(' ');
+      if (parts.value(0) == QStringLiteral("clipboard-history"))
+        showClipboardHistory(parts.value(1));
+      else
+        showAndActivate();
+    };
+    connect(socket, &QLocalSocket::readyRead, this, readLine);
+    connect(socket, &QLocalSocket::disconnected, this, [this, socket, handled, readLine] {
+      readLine();
+      if (!*handled) {
+        *handled = true;
+        showAndActivate();
+      }
+      socket->deleteLater();
+    });
+    readLine();
+  }
 }

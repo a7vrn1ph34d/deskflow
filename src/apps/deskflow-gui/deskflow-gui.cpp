@@ -71,12 +71,16 @@ int main(int argc, char *argv[])
   auto helpOption = QCommandLineOption({"h", "help"}, "Display Help on the command line");
   auto versionOption = QCommandLineOption({"v", "version"}, "Display version information");
   auto resetOption = QCommandLineOption("reset", "Reset all settings");
+  // fork: for a desktop shortcut (GNOME: Ctrl+Shift+V)
+  auto clipboardOption =
+      QCommandLineOption("clipboard-history", "Show the clipboard history (in the Deskflow already running)");
 
   QCommandLineParser parser;
   parser.setSingleDashWordOptionMode(QCommandLineParser::ParseAsLongOptions);
   parser.addOption(helpOption);
   parser.addOption(versionOption);
   parser.addOption(resetOption);
+  parser.addOption(clipboardOption);
   parser.parse(QCoreApplication::arguments());
 
   if (!parser.errorText().isEmpty()) {
@@ -109,11 +113,21 @@ int main(int argc, char *argv[])
   if (!sharedMemory.create(1)) {
     // Ping the running instance to have it show itself
     QLocalSocket socket;
-    socket.connectToServer(shmId, QLocalSocket::ReadOnly);
+    const bool clipboard = parser.isSet(clipboardOption);
+    socket.connectToServer(shmId, clipboard ? QLocalSocket::ReadWrite : QLocalSocket::ReadOnly);
     if (!socket.waitForConnected()) {
       // If we can't connect to the other instance tell the user its running.
       // This should never happen but just incase we should show something
-      QMessageBox::information(nullptr, kAppName, QObject::tr("%1 is already running").arg(kAppName));
+      if (!clipboard)
+        QMessageBox::information(nullptr, kAppName, QObject::tr("%1 is already running").arg(kAppName));
+      return s_exitDuplicate;
+    }
+    if (clipboard) {
+      // fork: the running one shows its clipboard history; a Wayland
+      // compositor's activation token (from the shortcut) lets it take the focus
+      const auto token = qEnvironmentVariable("XDG_ACTIVATION_TOKEN");
+      socket.write(QStringLiteral("clipboard-history %1\n").arg(token).toUtf8());
+      socket.waitForBytesWritten(1000);
     }
     socket.disconnectFromServer();
     return s_exitDuplicate;
@@ -152,6 +166,8 @@ int main(int argc, char *argv[])
 
   MainWindow mainWindow;
   mainWindow.open();
+  if (parser.isSet(clipboardOption))
+    mainWindow.showClipboardHistory(qEnvironmentVariable("XDG_ACTIVATION_TOKEN"));
 
   return QApplication::exec();
 }

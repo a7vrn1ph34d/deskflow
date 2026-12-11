@@ -10,6 +10,13 @@ if(APPLE)
   set (platform_sources
     OSXHelpers.h
     OSXHelpers.mm
+    clipboard/PasteTarget.h
+    clipboard/PasteTargetMac.mm
+  )
+else()
+  set (platform_sources
+    clipboard/PasteTarget.h
+    clipboard/PasteTarget.cpp
   )
 endif()
 
@@ -33,6 +40,14 @@ add_library(${target} STATIC
   TlsUtility.h
   VersionChecker.cpp
   VersionChecker.h
+  clipboard/ClipboardPopup.cpp
+  clipboard/ClipboardPopup.h
+  clipboard/ClipboardSettingsPage.cpp
+  clipboard/ClipboardSettingsPage.h
+  clipboard/HistoryModel.cpp
+  clipboard/HistoryModel.h
+  clipboard/HistorySearch.cpp
+  clipboard/HistorySearch.h
   config/ComputerConfig.h
   config/Computer.cpp
   config/Computer.h
@@ -123,4 +138,5 @@ target_link_libraries(${target}
     platform
     net
     Qt6::Widgets
+    Qt6::Sql
 )

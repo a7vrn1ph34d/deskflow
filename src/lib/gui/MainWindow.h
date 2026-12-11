@@ -37,6 +37,11 @@ namespace Ui {
 class MainWindow;
 }
 
+namespace deskflow::gui::clipboard {
+class ClipboardPopup;
+class HistoryModel;
+} // namespace deskflow::gui::clipboard
+
 namespace deskflow::gui::ipc {
 class DaemonIpcClient;
 }
@@ -73,6 +78,10 @@ public:
   }
 
   void hide();
+
+  //! fork: show the clipboard history popup (deskflow --clipboard-history);
+  //! \p activationToken lets a Wayland compositor give it the focus
+  void showClipboardHistory(const QString &activationToken = QString());
 
 protected:
   void changeEvent(QEvent *e) override;
@@ -138,6 +147,11 @@ private:
   void showHostNameEditor();
   void setHostName();
   void daemonIpcClientConnectionFailed();
+  // fork: clipboard history
+  void setupClipboardHistory();
+  void handleClipboardMessage(const QString &command, const QString &args);
+  void handleGuiInstance();
+  void rebuildClipboardMenu();
   void toggleCanRunCore(bool enableButtons);
   void remoteHostChanged(const QString &newRemoteHost);
   void updateIpLabel(const QStringList &addresses);
@@ -180,6 +194,9 @@ private:
   QStringList m_checkedServers;
   QSystemTrayIcon *m_trayIcon = nullptr;
   QLocalServer *m_guiDupeChecker = nullptr;
+  deskflow::gui::clipboard::HistoryModel *m_clipHistory = nullptr;
+  deskflow::gui::clipboard::ClipboardPopup *m_clipPopup = nullptr;
+  QMenu *m_clipMenu = nullptr;
   deskflow::gui::ipc::DaemonIpcClient *m_daemonIpcClient = nullptr;
 
   LogDock *m_logDock;
