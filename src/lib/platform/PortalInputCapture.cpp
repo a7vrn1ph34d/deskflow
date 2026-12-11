@@ -311,6 +311,9 @@ void PortalInputCapture::setupSession(XdpInputCaptureSession *session)
       g_idle_add([](gpointer data) { return static_cast<PortalInputCapture *>(data)->initSession(); }, this);
       return;
     }
+  } else if (xdp_session_is_clipboard_enabled(parentSession)) {
+    // clipboard works again: allow one more fresh session the next time it is lost
+    Settings::setValue(Settings::Server::XdpClipboardRetried, false);
   }
 #endif
 

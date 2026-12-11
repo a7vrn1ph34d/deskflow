@@ -134,6 +134,8 @@ void PortalRemoteDesktop::handleSessionStarted(GObject *object, GAsyncResult *re
 
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
   if (xdp_session_is_clipboard_enabled(session)) {
+    // clipboard works again: allow one more fresh session the next time it is lost
+    Settings::setValue(Settings::Client::XdpClipboardRetried, false);
     m_skipInitialSelection = true;
     m_sessionStartedMs = g_get_monotonic_time() / 1000;
     // hand over what the server sent while the session was not up yet
