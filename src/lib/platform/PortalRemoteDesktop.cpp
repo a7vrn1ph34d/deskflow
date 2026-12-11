@@ -134,10 +134,13 @@ void PortalRemoteDesktop::handleSessionStarted(GObject *object, GAsyncResult *re
 
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
   if (xdp_session_is_clipboard_enabled(session)) {
+    // clipboard works again: allow one more fresh session the next time it is lost
+    Settings::setValue(Settings::Client::XdpClipboardRetried, false);
     m_skipInitialSelection = true;
     m_sessionStartedMs = g_get_monotonic_time() / 1000;
     // hand over what the server sent while the session was not up yet
-    PortalClipboard::claimOwnership(m_computer->clipboardItem(), session);
+    XdpSelectionChannel channel{session};
+    PortalClipboard::claimOwnership(m_computer->clipboardItem(), channel);
   }
 #endif
 
@@ -268,14 +271,16 @@ void PortalRemoteDesktop::claimClipboardOnGlibThread() const
     LOG_INFO("diag: portal clipboard not claimed: clipboard not enabled on the session");
     return;
   }
-  PortalClipboard::claimOwnership(m_computer->clipboardItem(), m_session);
+  XdpSelectionChannel channel{m_session};
+  PortalClipboard::claimOwnership(m_computer->clipboardItem(), channel);
 #endif
 }
 
 void PortalRemoteDesktop::handleSelectionTransfer(XdpSession *session, const char *mimeType, uint32_t serial) const
 {
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
-  PortalClipboard::serveSelectionTransfer(m_computer->clipboardItem(), session, mimeType, serial);
+  XdpSelectionChannel channel{session};
+  PortalClipboard::serveSelectionTransfer(m_computer->clipboardItem(), channel, mimeType, serial);
 #else
   (void)session;
   (void)mimeType;
@@ -302,7 +307,8 @@ void PortalRemoteDesktop::handleSelectionOwnerChanged(XdpSession *session, char 
   }
 
   const qint64 maxBytes = static_cast<qint64>(m_computer->maximumClipboardSize()) * 1024;
-  if (auto item = PortalClipboard::readSelectionItem(session, mimeTypes, maxBytes))
+  XdpSelectionChannel channel{session};
+  if (auto item = PortalClipboard::readSelectionItem(channel, mimeTypes, maxBytes))
     m_computer->onLocalClipboardItem(std::move(item));
 #else
   (void)session;

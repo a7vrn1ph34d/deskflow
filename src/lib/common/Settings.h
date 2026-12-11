@@ -45,6 +45,12 @@ public:
     inline static const auto TouchScrollScale = QStringLiteral("client/touchScrollScale");
     inline static const auto TouchSwipeScale = QStringLiteral("client/touchSwipeScale");
     inline static const auto TouchPinchScale = QStringLiteral("client/touchPinchScale");
+    // fork: size of the server's trackpad last seen, "width,height" in 1/100 mm (UinputTouchpad)
+    inline static const auto TouchpadSize = QStringLiteral("client/touchpadSize");
+    // fork: keys from a macOS server on a virtual Apple keyboard (UhidKeyboard), by physical position
+    inline static const auto UhidKeyboard = QStringLiteral("client/uhidKeyboard");
+    // fork: "mutter" (GNOME's own remote desktop session, no dialog) or "portal" (xdg-desktop-portal)
+    inline static const auto RemoteDesktop = QStringLiteral("client/remoteDesktop");
     inline static const auto LanguageSync = QStringLiteral("client/languageSync");
     inline static const auto RemoteHost = QStringLiteral("client/remoteHost");
     inline static const auto XdpClipboardRetried = QStringLiteral("client/xdpClipboardRetried");
@@ -106,6 +112,8 @@ public:
   };
   struct Server
   {
+    // fork: Caps Lock sends F18 while the cursor is on a client (macOS server), see OSXKeyRemap
+    inline static const auto CapsLockAsF18 = QStringLiteral("server/capsLockAsF18");
     inline static const auto ClipboardSize = QStringLiteral("server/clipboardSize");
     inline static const auto DefaultLockToComputerState = QStringLiteral("server/defaultLockToComputerState");
     inline static const auto DisableLockToComputer = QStringLiteral("server/disableLockToComputer");
@@ -287,6 +295,9 @@ private:
     , Client::TouchScrollScale
     , Client::TouchSwipeScale
     , Client::TouchPinchScale
+    , Client::TouchpadSize
+    , Client::UhidKeyboard
+    , Client::RemoteDesktop
     , Core::CoreMode
     , Core::Interface
     , Core::LastVersion
@@ -334,6 +345,7 @@ private:
     , Server::EnableSwitchDoubleTap
     , Server::ExternalConfig
     , Server::ExternalConfigFile
+    , Server::CapsLockAsF18
     , Server::GridHeight
     , Server::GridWidth
     , Server::Heartbeat
@@ -390,6 +402,7 @@ private:
       Gui::WindowGeometry
     , Client::XdpClipboardRetried
     , Client::XdpRestoreToken
+    , Client::TouchpadSize
     , Server::XdpClipboardRetried
     , Server::XdpRestoreToken
    };

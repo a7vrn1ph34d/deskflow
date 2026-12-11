@@ -32,6 +32,12 @@ EiKeyState::EiKeyState(EiComputer *computer, IEventQueue *events)
   // Once we get the actual keymap from EIS, we swap it out so hopefully that's
   // enough.
   initDefaultKeymap();
+
+  if (Settings::value(Settings::Client::UhidKeyboard).toBool()) {
+    m_uhid = std::make_unique<UhidKeyboard>();
+    if (!m_uhid->isAvailable())
+      m_uhid.reset();
+  }
 }
 
 void EiKeyState::initDefaultKeymap()
@@ -374,4 +380,46 @@ void EiKeyState::clearStaleModifiers()
   m_xkbState = xkb_state_new(m_xkbKeymap);
   xkb_state_update_mask(m_xkbState, 0, 0, lockedMods, 0, 0, lockedLayout);
 }
+
+// fork: with the virtual keyboard, the server's key (button = macOS virtual key code + 1) is pressed
+// by position there; the kernel repeats it and HID-BPF/xkb apply the Mac keyboard rules (the same
+// rules as the machine's own keyboard). Keys without a HID usage (none on a US Mac keyboard) and
+// everything when the virtual keyboard is off go through libei as upstream.
+namespace {
+std::uint32_t macVirtualKey(KeyButton button)
+{
+  return button == 0 ? 0xffff : static_cast<std::uint32_t>(button - 1);
+}
+} // namespace
+
+void EiKeyState::fakeAllKeysUp()
+{
+  if (m_uhid)
+    m_uhid->releaseAll();
+  KeyState::fakeAllKeysUp();
+}
+
+void EiKeyState::fakeKeyDown(KeyID id, KeyModifierMask mask, KeyButton button, const std::string &lang)
+{
+  if (m_uhid && m_uhid->press(macVirtualKey(button)))
+    return;
+  KeyState::fakeKeyDown(id, mask, button, lang);
+}
+
+bool EiKeyState::fakeKeyRepeat(
+    KeyID id, KeyModifierMask mask, std::int32_t count, KeyButton button, const std::string &lang
+)
+{
+  if (m_uhid && m_uhid->isDown(macVirtualKey(button)))
+    return true; // the kernel repeats held keys
+  return KeyState::fakeKeyRepeat(id, mask, count, button, lang);
+}
+
+bool EiKeyState::fakeKeyUp(KeyButton button)
+{
+  if (m_uhid && m_uhid->isDown(macVirtualKey(button)))
+    return m_uhid->release(macVirtualKey(button));
+  return KeyState::fakeKeyUp(button);
+}
+
 } // namespace deskflow

@@ -9,6 +9,7 @@
 
 #include "platform/GnomeMagnifier.h"
 #include "platform/UinputActivity.h"
+#include "platform/UinputPointer.h"
 #include "platform/UinputTouchpad.h"
 #include "deskflow/ClipboardItem.h"
 #include "deskflow/IComputer.h"
@@ -36,7 +37,7 @@ class EventQueueTimer;
 namespace deskflow {
 
 class EiKeyState;
-class PortalRemoteDesktop;
+class IRemoteDesktop;
 class PortalInputCapture;
 class PortalGlobalShortcuts;
 class EiClipboard;
@@ -179,6 +180,8 @@ private:
   mutable std::unique_ptr<deskflow::UinputTouchpad> m_touchpad;
   // fork: relayed input counts as user activity in GNOME (secondary only)
   std::unique_ptr<deskflow::UinputActivity> m_activity;
+  // fork: pointer for when there is no libei pointer (lock screen, secondary only)
+  mutable std::unique_ptr<deskflow::UinputPointer> m_lockPointer;
   ei_device *m_eiKeyboard = nullptr;
   ei_device *m_eiAbs = nullptr;
 
@@ -212,7 +215,7 @@ private:
 
   mutable std::mutex m_mutex;
 
-  PortalRemoteDesktop *m_portalRemoteDesktop = nullptr;
+  IRemoteDesktop *m_remoteDesktop = nullptr;
   PortalInputCapture *m_portalInputCapture = nullptr;
   PortalGlobalShortcuts *m_portalGlobalShortcuts = nullptr;
 

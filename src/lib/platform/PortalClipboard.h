@@ -20,6 +20,53 @@ class IClipboard;
 
 namespace deskflow {
 
+/*!
+fork: the selection calls of a remote desktop session. The portal session
+(libportal XdpSession) and mutter's own org.gnome.Mutter.RemoteDesktop session
+(MutterRemoteDesktop) offer the same four calls, so the clipboard code below
+works with either.
+*/
+class SelectionChannel
+{
+public:
+  virtual ~SelectionChannel() = default;
+  //! fd to read the current selection as \p mime from, or -1
+  virtual int read(const char *mime) = 0;
+  //! Offer the formats in \p mimeTypes (nullptr-terminated) as the selection
+  virtual void set(const char *const *mimeTypes) = 0;
+  //! fd to write the data for transfer \p serial to, or -1
+  virtual int write(uint32_t serial) = 0;
+  virtual void writeDone(uint32_t serial, bool ok) = 0;
+};
+
+//! SelectionChannel over a libportal session
+class XdpSelectionChannel : public SelectionChannel
+{
+public:
+  explicit XdpSelectionChannel(XdpSession *session) : m_session{session}
+  {
+  }
+  int read(const char *mime) override
+  {
+    return xdp_session_selection_read(m_session, mime);
+  }
+  void set(const char *const *mimeTypes) override
+  {
+    xdp_session_set_selection(m_session, const_cast<const char **>(mimeTypes));
+  }
+  int write(uint32_t serial) override
+  {
+    return xdp_session_selection_write(m_session, serial);
+  }
+  void writeDone(uint32_t serial, bool ok) override
+  {
+    xdp_session_selection_write_done(m_session, serial, ok);
+  }
+
+private:
+  XdpSession *m_session;
+};
+
 //! xdg-desktop-portal clipboard as ClipboardItems (fork, clipboard v2).
 //! Reads, claims and transfers run on the portal glib thread, never on the
 //! thread that forwards keys and mouse.
@@ -58,14 +105,14 @@ public:
 
   //! Everything the selection offers that is in kMimes, as one item; each
   //! read is capped at \p maxBytes. nullptr if nothing could be read.
-  static ClipboardItemPtr readSelectionItem(XdpSession *session, const char *const *mimeTypes, qint64 maxBytes);
+  static ClipboardItemPtr readSelectionItem(SelectionChannel &channel, const char *const *mimeTypes, qint64 maxBytes);
 
   //! Advertise \p item's types as this session's selection
-  static void claimOwnership(const ClipboardItemPtr &item, XdpSession *session);
+  static void claimOwnership(const ClipboardItemPtr &item, SelectionChannel &channel);
 
   //! Answer a selection-transfer signal with \p item's bytes for \p mime.
   //! Always calls write_done.
-  static void serveSelectionTransfer(const ClipboardItemPtr &item, XdpSession *session, const char *mime, uint32_t serial);
+  static void serveSelectionTransfer(const ClipboardItemPtr &item, SelectionChannel &channel, const char *mime, uint32_t serial);
 
   //! Selection types offered for \p item: every alias of its reps, PNG and
   //! JPEG for any image, the password hint for concealed items
@@ -81,7 +128,7 @@ public:
   static std::string convertImage(std::string_view bytes, std::string_view fromMime, std::string_view toMime);
 
 private:
-  static QByteArray readSelectionBytes(XdpSession *session, const char *mime, qint64 maxBytes);
+  static QByteArray readSelectionBytes(SelectionChannel &channel, const char *mime, qint64 maxBytes);
 };
 
 } // namespace deskflow

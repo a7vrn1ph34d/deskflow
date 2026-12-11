@@ -29,8 +29,9 @@ static const int32_t s_unitsPerMm = 100;
 static const int s_padScale = 3;
 
 // /dev/uinput fds opened by openBeforeDroppingPrivileges (or -1): one for the
-// virtual touchpad, one for the activity device (UinputActivity)
-static int s_preopenedFds[2] = {-1, -1};
+// virtual touchpad, one for the activity device (UinputActivity), one for the
+// lock screen pointer (UinputPointer)
+static int s_preopenedFds[3] = {-1, -1, -1};
 static int s_preopenErrno = 0;
 
 int takeUinputFd()
@@ -79,8 +80,20 @@ UinputTouchpad::UinputTouchpad()
   );
   if (m_fd < 0) {
     LOG_INFO("trackpad gestures unavailable: cannot open /dev/uinput: %s", strerror(errno));
+    return;
+  }
+  LOG_INFO("trackpad gestures available (virtual touchpad via /dev/uinput)");
+  // create the device now with the size seen last time: created on the first
+  // frame, the compositor was still adding it while that first gesture went
+  // by, so the first zoom or swipe after a restart did nothing
+  const auto saved = Settings::value(Settings::Client::TouchpadSize);
+  const auto size = saved.typeId() == QMetaType::QStringList ? saved.toStringList() : saved.toString().split(',');
+  const auto w = size.size() == 2 ? size[0].toUInt() : 0;
+  const auto h = size.size() == 2 ? size[1].toUInt() : 0;
+  if (w > 0 && w <= 0xffff && h > 0 && h <= 0xffff) {
+    create(static_cast<uint16_t>(w), static_cast<uint16_t>(h));
   } else {
-    LOG_INFO("trackpad gestures available (virtual touchpad via /dev/uinput)");
+    LOG_INFO("virtual touchpad: no saved size yet (\"%s\"), created on the first gesture", qPrintable(size.join(',')));
   }
 }
 
@@ -155,6 +168,7 @@ bool UinputTouchpad::create(uint16_t widthMm100, uint16_t heightMm100)
   m_created = true;
   m_widthMm100 = widthMm100;
   m_heightMm100 = heightMm100;
+  Settings::setValue(Settings::Client::TouchpadSize, QStringLiteral("%1,%2").arg(widthMm100).arg(heightMm100));
   m_trackingId.fill(-1);
   m_lastCount = 0;
   m_gestureMask = 0;

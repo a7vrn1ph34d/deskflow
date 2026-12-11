@@ -365,6 +365,18 @@ QVariant Settings::defaultValue(const QString &key)
   if (key == Client::TouchScrollScale || key == Client::TouchSwipeScale || key == Client::TouchPinchScale)
     return 1.0;
 
+  // fork: off by default; on, keys go to the virtual Apple keyboard (UhidKeyboard) instead of libei
+  if (key == Client::UhidKeyboard)
+    return false;
+
+  // fork: GNOME's own remote desktop session when mutter offers it (see MutterRemoteDesktop)
+  if (key == Client::RemoteDesktop)
+    return QStringLiteral("mutter");
+
+  // fork: off by default (see OSXKeyRemap)
+  if (key == Server::CapsLockAsF18)
+    return false;
+
   if (key == Server::Protocol)
     return networkProtocolToOption(NetworkProtocol::Barrier);
 

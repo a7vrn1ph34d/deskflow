@@ -103,6 +103,8 @@ elseif(APPLE)
     OSXEventQueueBuffer.h
     OSXKeyLayoutResource.cpp
     OSXKeyLayoutResource.h
+    OSXKeyRemap.cpp
+    OSXKeyRemap.h
     OSXKeyState.cpp
     OSXKeyState.h
     OSXMediaKeySupport.h
@@ -168,6 +170,8 @@ elseif(UNIX)
       EiEventQueueBuffer.h
       EiKeyState.cpp
       EiKeyState.h
+      UhidKeyboard.cpp
+      UhidKeyboard.h
       UinputTouchpad.cpp
       UinputTouchpad.h
       GnomeMagnifier.cpp
@@ -176,6 +180,8 @@ elseif(UNIX)
       RtkitPriority.h
       UinputActivity.cpp
       UinputActivity.h
+      UinputPointer.cpp
+      UinputPointer.h
     )
     # The Portal sources also require EI.
     if(LIBPORTAL_FOUND)
@@ -184,6 +190,9 @@ elseif(UNIX)
         PortalInputCapture.h
         PortalRemoteDesktop.cpp
         PortalRemoteDesktop.h
+        MutterRemoteDesktop.cpp
+        MutterRemoteDesktop.h
+        RemoteDesktop.h
       )
       if(HAVE_LP_CLIPBOARD)
         list(APPEND PLATFORM_SOURCES

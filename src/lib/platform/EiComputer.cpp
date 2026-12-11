@@ -20,6 +20,7 @@
 #include "platform/EiEventQueueBuffer.h"
 #include "platform/EiKeyState.h"
 #include "platform/PortalInputCapture.h"
+#include "platform/MutterRemoteDesktop.h"
 #include "platform/PortalRemoteDesktop.h"
 #include "platform/RtkitPriority.h"
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
@@ -55,6 +56,7 @@ EiComputer::EiComputer(bool isPrimary, IEventQueue *events, bool usePortal)
   deskflow::installRtkitThreadPriority(); // fork: highest scheduling for the input threads
   if (!isPrimary) {
     m_activity = std::make_unique<deskflow::UinputActivity>();
+    m_lockPointer = std::make_unique<deskflow::UinputPointer>();
   }
   initEi();
   m_keyState = new EiKeyState(this, events);
@@ -77,7 +79,15 @@ EiComputer::EiComputer(bool isPrimary, IEventQueue *events, bool usePortal)
       m_events->addHandler(EventTypes::EISessionClosed, getEventTarget(), [this](const auto &) {
         handlePortalSessionClosed();
       });
-      m_portalRemoteDesktop = new PortalRemoteDesktop(this, m_events);
+      // fork: GNOME's own remote desktop session needs no permission dialog
+      // and no restore token; the portal stays for other desktops
+      if (Settings::value(Settings::Client::RemoteDesktop).toString() != QStringLiteral("portal") &&
+          MutterRemoteDesktop::isAvailable()) {
+        LOG_INFO("remote desktop: using GNOME's own session (no portal, no permission dialog)");
+        m_remoteDesktop = new MutterRemoteDesktop(this, m_events);
+      } else {
+        m_remoteDesktop = new PortalRemoteDesktop(this, m_events);
+      }
       // Create clipboard for remote desktop (secondary computer)
       m_clipboard = new EiClipboard(kClipboardClipboard);
     }
@@ -113,7 +123,7 @@ EiComputer::~EiComputer()
   delete m_portalGlobalShortcuts;
 #endif
   delete m_portalInputCapture;
-  delete m_portalRemoteDesktop;
+  delete m_remoteDesktop;
 }
 
 void EiComputer::eiLogEvent(ei_log_priority priority, const char *message) const
@@ -157,6 +167,13 @@ void EiComputer::initEi()
 
 void EiComputer::cleanupEi()
 {
+  // fork: the devices of the next session start out not emulating; without
+  // this, after a session ended while emulating (screen locked with the cursor
+  // here), ensureEmulating() skipped start_emulating on the new devices and
+  // every motion failed ("device is not emulating") until the idle timer ran
+  m_isEmulating = false;
+  cancelIdleEmulationTimer();
+
   for (auto device : m_eiDevices) {
     delete static_cast<ScrollRemainder *>(ei_device_get_user_data(device));
     ei_device_set_user_data(device, nullptr);
@@ -198,7 +215,7 @@ bool EiComputer::getClipboard(ClipboardID id, IClipboard *clipboard) const
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
   // fork (clipboard v2): the portal clipboard is kept as an item; old-protocol
   // servers get it converted
-  if (m_portalRemoteDesktop) {
+  if (m_remoteDesktop) {
     if (auto item = clipboardItem(); item && id == kClipboardClipboard) {
       PortalClipboard::itemToLegacy(*item, *clipboard);
     } else {
@@ -339,7 +356,7 @@ void EiComputer::fakeMouseButton(ButtonID button, bool press)
 {
   uint32_t code;
 
-  if (!m_eiPointer)
+  if (!m_eiPointer && !(m_lockPointer && m_lockPointer->isAvailable()))
     return;
 
   switch (button) {
@@ -357,6 +374,11 @@ void EiComputer::fakeMouseButton(ButtonID button, bool press)
     break;
   }
 
+  if (!m_eiPointer) {
+    // fork: no libei pointer (screen locked): the kernel pointer
+    m_lockPointer->button(static_cast<uint16_t>(code), press);
+    return;
+  }
   ensureEmulating();
   ei_device_button_button(m_eiPointer, code, press);
   ei_device_frame(m_eiPointer, ei_now(m_ei));
@@ -371,8 +393,14 @@ void EiComputer::fakeMouseMove(int32_t x, int32_t y)
     return;
   }
 
-  if (!m_eiAbs)
+  if (!m_eiAbs) {
+    // fork: no libei pointer (screen locked): the kernel pointer
+    m_cursorX = x;
+    m_cursorY = y;
+    if (m_lockPointer && m_isShapeInitialized)
+      m_lockPointer->moveTo(x, y, m_x, m_y, m_w - m_x, m_h - m_y);
     return;
+  }
 
   ensureEmulating();
   ei_device_pointer_motion_absolute(m_eiAbs, x, y);
@@ -381,8 +409,16 @@ void EiComputer::fakeMouseMove(int32_t x, int32_t y)
 
 void EiComputer::fakeMouseRelativeMove(int32_t dx, int32_t dy) const
 {
-  if (!m_eiPointer)
+  if (!m_eiPointer) {
+    // fork: no libei pointer (screen locked): move the kernel pointer by as much
+    if (m_lockPointer && m_isShapeInitialized) {
+      auto *self = const_cast<EiComputer *>(this);
+      self->m_cursorX = std::clamp(m_cursorX + dx, static_cast<int32_t>(m_x), static_cast<int32_t>(m_w) - 1);
+      self->m_cursorY = std::clamp(m_cursorY + dy, static_cast<int32_t>(m_y), static_cast<int32_t>(m_h) - 1);
+      m_lockPointer->moveTo(m_cursorX, m_cursorY, m_x, m_y, m_w - m_x, m_h - m_y);
+    }
     return;
+  }
 
   ensureEmulating();
   ei_device_pointer_motion(m_eiPointer, dx, dy);
@@ -391,8 +427,16 @@ void EiComputer::fakeMouseRelativeMove(int32_t dx, int32_t dy) const
 
 void EiComputer::fakeMouseWheel(ScrollDelta delta) const
 {
-  if (!m_eiPointer)
+  if (!m_eiPointer) {
+    // fork: no libei pointer (screen locked): the kernel pointer's wheel
+    if (m_lockPointer) {
+      double x = delta.x;
+      double y = delta.y;
+      applyScrollModifier(x, y);
+      m_lockPointer->wheel(static_cast<int32_t>(x * 120.0 / s_scrollDelta), static_cast<int32_t>(y * 120.0 / s_scrollDelta));
+    }
     return;
+  }
 
   // fork: send a smooth scroll delta instead of ei_device_scroll_discrete.
   // mutter divides discrete values by 120 and drops the remainder, so any
@@ -568,7 +612,7 @@ bool EiComputer::setClipboard(ClipboardID id, const IClipboard *clipboard)
   }
 
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
-  if (m_portalRemoteDesktop) {
+  if (m_remoteDesktop) {
     if (id == kClipboardClipboard)
       setClipboardItem(ClipboardItem::fromLegacy(*clipboard));
     return true;
@@ -582,8 +626,8 @@ bool EiComputer::setClipboard(ClipboardID id, const IClipboard *clipboard)
 
   bool ok = IClipboard::copy(m_clipboard, clipboard);
 
-  if (ok && m_portalRemoteDesktop && id == kClipboardClipboard) {
-    m_portalRemoteDesktop->claimClipboard();
+  if (ok && m_remoteDesktop && id == kClipboardClipboard) {
+    m_remoteDesktop->claimClipboard();
   }
 
   return ok;
@@ -592,7 +636,7 @@ bool EiComputer::setClipboard(ClipboardID id, const IClipboard *clipboard)
 bool EiComputer::supportsClipboardItems() const
 {
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
-  return m_portalRemoteDesktop != nullptr;
+  return m_remoteDesktop != nullptr;
 #else
   return false;
 #endif
@@ -606,8 +650,8 @@ void EiComputer::setClipboardItem(ClipboardItemPtr item)
     std::scoped_lock lock(m_clipboardItemMutex);
     m_clipboardItem = std::move(item);
   }
-  if (m_portalRemoteDesktop)
-    m_portalRemoteDesktop->claimClipboard();
+  if (m_remoteDesktop)
+    m_remoteDesktop->claimClipboard();
 }
 
 ClipboardItemPtr EiComputer::clipboardItem() const

@@ -252,7 +252,8 @@ void PortalInputCapture::handleSessionClosed(XdpSession *session)
 void PortalInputCapture::claimClipboardOwnership([[maybe_unused]] XdpSession *session) const
 {
 #ifdef HAVE_LIBPORTAL_CLIPBOARD
-  PortalClipboard::claimOwnership(ClipboardItem::fromLegacy(*m_clipboard), session);
+  XdpSelectionChannel channel{session};
+  PortalClipboard::claimOwnership(ClipboardItem::fromLegacy(*m_clipboard), channel);
 #endif
 }
 
@@ -269,7 +270,8 @@ void PortalInputCapture::readClipboardSelection(XdpSession *session) const
   }
 
   // fork (clipboard v2): the server side on Linux keeps the old IClipboard
-  if (auto item = PortalClipboard::readSelectionItem(session, mimeTypes, maxBytes)) {
+  XdpSelectionChannel channel{session};
+  if (auto item = PortalClipboard::readSelectionItem(channel, mimeTypes, maxBytes)) {
     PortalClipboard::itemToLegacy(*item, *m_clipboard);
     m_computer->sendClipboardEvent(EventTypes::ClipboardGrabbed, kClipboardClipboard);
   }
@@ -285,7 +287,8 @@ void PortalInputCapture::handleSelectionTransfer(XdpSession *session, const char
     LOG_DEBUG("skipping clipboard selection transfer, clipboard is active");
     return;
   }
-  PortalClipboard::serveSelectionTransfer(ClipboardItem::fromLegacy(*m_clipboard), session, mimeType, serial);
+  XdpSelectionChannel channel{session};
+  PortalClipboard::serveSelectionTransfer(ClipboardItem::fromLegacy(*m_clipboard), channel, mimeType, serial);
 #else
   (void)session;
   (void)mimeType;
@@ -314,6 +317,9 @@ void PortalInputCapture::setupSession(XdpInputCaptureSession *session)
       g_idle_add([](gpointer data) { return static_cast<PortalInputCapture *>(data)->initSession(); }, this);
       return;
     }
+  } else if (xdp_session_is_clipboard_enabled(parentSession)) {
+    // clipboard works again: allow one more fresh session the next time it is lost
+    Settings::setValue(Settings::Server::XdpClipboardRetried, false);
   }
 #endif
 
