@@ -11,6 +11,7 @@
 #include "arch/Arch.h"
 #include "base/IEventQueue.h"
 #include "base/Log.h"
+#include "base/ThreadPriority.h"
 #include "common/ExitCodes.h"
 #include "common/PlatformInfo.h"
 #include "common/Settings.h"
@@ -45,7 +46,6 @@
 
 #if defined(Q_OS_MACOS)
 #include "platform/OSXComputer.h"
-#include "base/ThreadPriority.h"
 #endif
 
 #include <fstream>

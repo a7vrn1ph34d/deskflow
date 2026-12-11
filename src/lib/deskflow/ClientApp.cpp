@@ -11,6 +11,7 @@
 #include "base/Event.h"
 #include "base/IEventQueue.h"
 #include "base/Log.h"
+#include "base/ThreadPriority.h"
 #include "client/Client.h"
 #include "common/ExitCodes.h"
 #include "common/PlatformInfo.h"
@@ -39,7 +40,6 @@
 
 #if defined(Q_OS_MACOS)
 #include "platform/OSXComputer.h"
-#include "base/ThreadPriority.h"
 #endif
 
 #include <memory>
