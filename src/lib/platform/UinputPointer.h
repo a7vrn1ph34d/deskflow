@@ -10,10 +10,11 @@
 namespace deskflow {
 
 /*!
-fork: a kernel absolute pointer (uinput) for the times there is no libei
-pointer: GNOME closes remote desktop sessions while the screen is locked, so
-without this the relayed mouse would not move on the lock screen (the relayed
-keyboard already works there, it is a uhid device, see UhidKeyboard).
+fork: a kernel absolute pointer (uinput) for the relayed mouse. Used by
+default (setting client/kernelPointer) and whenever there is no libei pointer:
+GNOME closes remote desktop sessions while the screen is locked, and the
+remote desktop session shows a screen sharing indicator, so the relayed
+mouse, like the relayed keyboard (UhidKeyboard), is a kernel device.
 
 Positions are in the computer's logical coordinates (the shape the libei
 devices reported last); libinput treats the device like a VM tablet and maps
@@ -39,8 +40,8 @@ public:
   void moveTo(int32_t x, int32_t y, int32_t originX, int32_t originY, int32_t width, int32_t height);
   //! \p code is an evdev button code (BTN_LEFT ...)
   void button(uint16_t code, bool press);
-  //! Wheel in 1/120 notches; positive \p y scrolls up, positive \p x right
-  void wheel(int32_t x, int32_t y);
+  //! Wheel in 1/120 notches; positive \p y scrolls up, positive \p x right; fractions add up
+  void wheel(double x, double y);
 
 private:
   bool ensureCreated(int32_t width, int32_t height);
@@ -53,6 +54,8 @@ private:
   int32_t m_height = 0;
   int32_t m_wheelX = 0;
   int32_t m_wheelY = 0;
+  double m_hiResX = 0.0;
+  double m_hiResY = 0.0;
 };
 
 } // namespace deskflow

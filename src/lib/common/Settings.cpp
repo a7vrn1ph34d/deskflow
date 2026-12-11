@@ -362,6 +362,9 @@ QVariant Settings::defaultValue(const QString &key)
   // replay the fingers as they are; on intel-macbook-pro gesture speed is set
   // after libinput's gesture decision instead (HomeLab homelab-touchpad-shim),
   // since changing finger positions here can turn a scroll into a pinch.
+  if (key == Client::KernelPointer)
+    return true;
+
   if (key == Client::TouchScrollScale || key == Client::TouchSwipeScale || key == Client::TouchPinchScale)
     return 1.0;
 
