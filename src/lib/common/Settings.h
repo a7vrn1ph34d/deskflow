@@ -45,6 +45,8 @@ public:
     inline static const auto TouchScrollScale = QStringLiteral("client/touchScrollScale");
     inline static const auto TouchSwipeScale = QStringLiteral("client/touchSwipeScale");
     inline static const auto TouchPinchScale = QStringLiteral("client/touchPinchScale");
+    // fork: size of the server's trackpad last seen, "width,height" in 1/100 mm (UinputTouchpad)
+    inline static const auto TouchpadSize = QStringLiteral("client/touchpadSize");
     // fork: keys from a macOS server on a virtual Apple keyboard (UhidKeyboard), by physical position
     inline static const auto UhidKeyboard = QStringLiteral("client/uhidKeyboard");
     // fork: "mutter" (GNOME's own remote desktop session, no dialog) or "portal" (xdg-desktop-portal)
@@ -293,6 +295,7 @@ private:
     , Client::TouchScrollScale
     , Client::TouchSwipeScale
     , Client::TouchPinchScale
+    , Client::TouchpadSize
     , Client::UhidKeyboard
     , Client::RemoteDesktop
     , Core::CoreMode
@@ -399,6 +402,7 @@ private:
       Gui::WindowGeometry
     , Client::XdpClipboardRetried
     , Client::XdpRestoreToken
+    , Client::TouchpadSize
     , Server::XdpClipboardRetried
     , Server::XdpRestoreToken
    };
