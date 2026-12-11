@@ -151,7 +151,8 @@ private:
   // Added here to allow the carbon cursor hack to be called.
   void showCursor();
   void hideCursor();
-  void rehideCursor();
+  void rehideCursor(bool shown, bool escaped);
+  bool cursorEscaped(CGEventRef event) const;
 
   // map deskflow mouse button to mac buttons
   ButtonID mapDeskflowButtonToMac(uint16_t) const;
@@ -331,6 +332,7 @@ private:
   bool m_cursorHidden;
   int m_rehides = 0;                                     // fork: hides beyond the one in leave()
   std::chrono::steady_clock::time_point m_lastRehide{}; // fork: rate limit for rehideCursor
+  CGPoint m_frozenPos{};                                 // fork: where leave() froze the cursor
 
   // keyboard stuff
   OSXKeyState *m_keyState;

@@ -728,20 +728,40 @@ void OSXComputer::hideCursor()
   m_cursorHidden = true;
 }
 
-// fork (2026-12-11): while the cursor is on a client another app (seen: Claude,
-// right after a quick leave-enter-leave) can make this computer's cursor show
-// again, so both computers show a moving cursor. Hide it again; at most once per
-// 100 ms so a fighting app cannot make every mouse move call into the window server.
-void OSXComputer::rehideCursor()
+// fork (2026-12-11): while the cursor is on a client this computer's cursor
+// sometimes shows again and follows the mouse (seen 11:25:24, Claude in front,
+// right after a quick leave-enter-leave): both screens show a moving pointer,
+// clicks go to the client. Hide and freeze it again; at most once per 100 ms so a
+// fighting app cannot make every mouse move call into the window server.
+bool OSXComputer::cursorEscaped(CGEventRef) const
+{
+  // the live position: a frozen cursor stays where leave() left it
+  CGEventRef posEvent = CGEventCreate(nullptr);
+  const CGPoint pos = CGEventGetLocation(posEvent);
+  CFRelease(posEvent);
+  return std::abs(pos.x - m_frozenPos.x) > 2 || std::abs(pos.y - m_frozenPos.y) > 2;
+}
+
+void OSXComputer::rehideCursor(bool shown, bool escaped)
 {
   const auto now = std::chrono::steady_clock::now();
   if (now - m_lastRehide < std::chrono::milliseconds(100)) {
     return;
   }
   m_lastRehide = now;
-  CGDisplayHideCursor(m_displayID);
-  ++m_rehides;
-  LOG_INFO("diag: hid this computer's cursor again (%d re-hides this time on the client)", m_rehides);
+  if (shown) {
+    CGDisplayHideCursor(m_displayID);
+    ++m_rehides;
+  }
+  if (escaped) {
+    CGAssociateMouseAndMouseCursorPosition(false);
+    CGWarpMouseCursorPosition(m_frozenPos);
+  }
+  NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+  LOG_INFO(
+      "diag: this computer's cursor %s%s%s again while on a client (front app %s)", shown ? "hidden" : "",
+      shown && escaped ? " and " : "", escaped ? "frozen" : "", front ? front.localizedName.UTF8String : "?"
+  );
 }
 
 void OSXComputer::enable()
@@ -928,6 +948,11 @@ void OSXComputer::leave()
     // a client (onMouseMove reads raw deltas instead). must follow hideCursor(),
     // which re-associates. re-coupled in enter()/disable().
     CGAssociateMouseAndMouseCursorPosition(false);
+    {
+      CGEventRef now = CGEventCreate(nullptr);
+      m_frozenPos = CGEventGetLocation(now);
+      CFRelease(now);
+    }
 
     // fork: while on a client, macOS must not act on its own system shortcuts
     // (Control+arrows switch Spaces, Mission Control, Spotlight, ...): the
@@ -2397,8 +2422,12 @@ CGEventRef OSXComputer::handleCGInputEvent(CGEventTapProxy proxy, CGEventType ty
     // off-computer the cursor is frozen (see leave()), so fall through to consume
     // the move below instead of returning (leaking) it to local apps.
     computer->onMouseMove(event);
-    if (!computer->m_isOnComputer && computer->m_isPrimary && logCursorShownOffComputer()) {
-      computer->rehideCursor();
+    if (!computer->m_isOnComputer && computer->m_isPrimary) {
+      const bool shown = logCursorShownOffComputer();
+      const bool escaped = computer->cursorEscaped(event);
+      if (shown || escaped) {
+        computer->rehideCursor(shown, escaped);
+      }
     }
     break;
   case kCGEventScrollWheel:
