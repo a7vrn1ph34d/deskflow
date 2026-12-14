@@ -60,6 +60,9 @@ EiComputer::EiComputer(bool isPrimary, IEventQueue *events, bool usePortal)
   if (!isPrimary) {
     // fork: no server yet, so a file left by a run that did not exit cleanly is wrong
     m_serverAppearanceFile.removeLeftover();
+    // a signal sent to the process ends it without any cleanup (the Qt main thread does not block
+    // them): the file goes then, too
+    m_serverAppearanceFile.removeOnTerminatingSignal(true);
     m_activity = std::make_unique<deskflow::UinputActivity>();
     m_kernelPointer = std::make_unique<deskflow::UinputPointer>();
     m_preferKernelPointer = Settings::value(Settings::Client::KernelPointer).toBool();

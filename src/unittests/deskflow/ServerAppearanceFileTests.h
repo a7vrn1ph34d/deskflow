@@ -23,4 +23,10 @@ private Q_SLOTS:
   void testInstance_usesItsOwnFile();
   void noDirectory_doesNothing();
   void defaultDirectory_followsXdgRuntimeDir();
+  void signalGuard_offByDefault();
+  void signal_removesFileAndEndsProcess_data();
+  void signal_removesFileAndEndsProcess();
+  void signal_leavesFileWithoutGuard();
+  void signal_leavesFileAfterRevoke();
+  void signal_keepsOtherDispositions();
 };

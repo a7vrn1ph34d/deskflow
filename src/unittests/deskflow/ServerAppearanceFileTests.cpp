@@ -13,7 +13,14 @@
 #include <QFileInfo>
 #include <QTemporaryDir>
 
+#include <csignal>
+#include <fstream>
+
+#include <sys/wait.h>
+#include <unistd.h>
+
 using deskflow::ServerAppearanceFile;
+using deskflow::ServerAppearanceSignalGuard;
 
 namespace {
 
@@ -55,6 +62,41 @@ void put(const QString &path, const QByteArray &data)
   QFile file(path);
   QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
   file.write(data);
+}
+
+// exit codes of the forked children below
+enum : int
+{
+  kChildOk = 0,
+  kChildWriteFailed = 3,
+  kChildSurvived = 4,
+  kChildWrongDisposition = 5,
+  kChildFileGone = 6
+};
+
+//! Runs \p body in a forked child and returns its wait status (-1: no child).
+//! The child starts like deskflow-core: the guard's signals with their default
+//! disposition (QtTest has its own handlers on them) and not blocked. It never
+//! returns into the test: it ends by a signal or by _exit().
+template <typename Body> int inChild(Body body)
+{
+  const pid_t pid = ::fork();
+  if (pid == 0) {
+    sigset_t set;
+    sigemptyset(&set);
+    for (const int signal : ServerAppearanceSignalGuard::kSignals) {
+      ::signal(signal, SIG_DFL);
+      sigaddset(&set, signal);
+    }
+    ::sigprocmask(SIG_UNBLOCK, &set, nullptr);
+    body();
+    ::_exit(kChildSurvived);
+  }
+  int status = -1;
+  if (pid < 0 || ::waitpid(pid, &status, 0) != pid) {
+    return -1;
+  }
+  return status;
 }
 
 } // namespace
@@ -214,6 +256,117 @@ void ServerAppearanceFileTests::defaultDirectory_followsXdgRuntimeDir()
   if (wasSet) {
     qputenv("XDG_RUNTIME_DIR", saved);
   }
+}
+
+void ServerAppearanceFileTests::signalGuard_offByDefault()
+{
+  RuntimeDir dir;
+  ServerAppearanceFile file(dir.directory(), false);
+  QVERIFY(file.write(kServerAppearanceLight));
+  QVERIFY(!ServerAppearanceSignalGuard::isArmed());
+}
+
+void ServerAppearanceFileTests::signal_removesFileAndEndsProcess_data()
+{
+  QTest::addColumn<int>("signal");
+  QTest::newRow("SIGTERM") << SIGTERM;
+  QTest::newRow("SIGINT") << SIGINT;
+  QTest::newRow("SIGHUP") << SIGHUP;
+  QTest::newRow("SIGUSR2") << SIGUSR2;
+}
+
+void ServerAppearanceFileTests::signal_removesFileAndEndsProcess()
+{
+  QFETCH(int, signal);
+  RuntimeDir dir;
+  QVERIFY(dir.tmp.isValid());
+  const auto directory = dir.directory();
+
+  const int status = inChild([&directory, signal] {
+    ServerAppearanceFile file(directory, false);
+    file.removeOnTerminatingSignal(true);
+    if (!file.write(kServerAppearanceDark) || ::access(file.path().c_str(), F_OK) != 0) {
+      ::_exit(kChildWriteFailed);
+    }
+    ::raise(signal);
+  });
+
+  // ended by the signal itself, as without the handler, and the file is gone
+  QVERIFY2(WIFSIGNALED(status), qPrintable(QStringLiteral("wait status %1").arg(status)));
+  QCOMPARE(WTERMSIG(status), signal);
+  QCOMPARE(contents(dir.realPath()), QByteArray("<missing>"));
+  QCOMPARE(dir.entries(), QStringList());
+}
+
+void ServerAppearanceFileTests::signal_leavesFileWithoutGuard()
+{
+  RuntimeDir dir;
+  const auto directory = dir.directory();
+
+  const int status = inChild([&directory] {
+    ServerAppearanceFile file(directory, false);
+    if (!file.write(kServerAppearanceLight)) {
+      ::_exit(kChildWriteFailed);
+    }
+    ::raise(SIGTERM);
+  });
+
+  QVERIFY(WIFSIGNALED(status));
+  QCOMPARE(WTERMSIG(status), SIGTERM);
+  QCOMPARE(contents(dir.realPath()), QByteArray("light\n"));
+}
+
+void ServerAppearanceFileTests::signal_leavesFileAfterRevoke()
+{
+  RuntimeDir dir;
+  const auto directory = dir.directory();
+
+  // revoked, then somebody else puts a file at the same path: not ours any more
+  const int status = inChild([&directory] {
+    ServerAppearanceFile file(directory, false);
+    file.removeOnTerminatingSignal(true);
+    if (!file.write(kServerAppearanceLight) || !file.revoke() || ::access(file.path().c_str(), F_OK) == 0) {
+      ::_exit(kChildWriteFailed);
+    }
+    {
+      std::ofstream other(file.path(), std::ios::binary);
+      other << "dark\n";
+    }
+    ::raise(SIGTERM);
+  });
+
+  QVERIFY(WIFSIGNALED(status));
+  QCOMPARE(WTERMSIG(status), SIGTERM);
+  QCOMPARE(contents(dir.realPath()), QByteArray("dark\n"));
+}
+
+void ServerAppearanceFileTests::signal_keepsOtherDispositions()
+{
+  RuntimeDir dir;
+  const auto directory = dir.directory();
+
+  // SIGHUP is ignored (as under nohup): it stays ignored, the others get the handler
+  const int status = inChild([&directory] {
+    ::signal(SIGHUP, SIG_IGN);
+    ServerAppearanceFile file(directory, false);
+    file.removeOnTerminatingSignal(true);
+    if (!file.write(kServerAppearanceLight)) {
+      ::_exit(kChildWriteFailed);
+    }
+    struct sigaction hup{};
+    struct sigaction term{};
+    ::sigaction(SIGHUP, nullptr, &hup);
+    ::sigaction(SIGTERM, nullptr, &term);
+    if (hup.sa_handler != SIG_IGN || term.sa_handler == SIG_DFL || term.sa_handler == SIG_IGN) {
+      ::_exit(kChildWrongDisposition);
+    }
+    ::raise(SIGHUP);
+    ::_exit(::access(file.path().c_str(), F_OK) == 0 ? kChildOk : kChildFileGone);
+  });
+
+  QVERIFY2(WIFEXITED(status), qPrintable(QStringLiteral("wait status %1").arg(status)));
+  QCOMPARE(WEXITSTATUS(status), static_cast<int>(kChildOk));
+  QCOMPARE(contents(dir.realPath()), QByteArray("light\n"));
 }
 
 QTEST_MAIN(ServerAppearanceFileTests)
