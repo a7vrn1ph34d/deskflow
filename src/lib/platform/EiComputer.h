@@ -15,6 +15,7 @@
 #include "deskflow/ClipboardItem.h"
 #include "deskflow/IComputer.h"
 #include "deskflow/PlatformComputer.h"
+#include "deskflow/ServerAppearanceFile.h"
 #ifdef HAVE_LIBPORTAL_SHORTCUTS
 #include "platform/PortalGlobalShortcuts.h"
 #endif
@@ -172,6 +173,13 @@ private:
   // clipboard stuff
   EiClipboard *m_clipboard = nullptr; // socket backend and builds without the portal clipboard
   size_t m_maximumClipboardSize = INT_MAX;
+
+  // fork: the server's light/dark appearance as a state file while connected
+  // (kOptionServerAppearance); a test client has its own file
+  void revokeServerAppearance();
+  deskflow::ServerAppearanceFile m_serverAppearanceFile{
+      deskflow::ServerAppearanceFile::defaultDirectory(), deskflow::isTestClient()
+  };
   // fork (clipboard v2): set on the core thread, read on the glib thread
   mutable std::mutex m_clipboardItemMutex;
   mutable ClipboardItemPtr m_clipboardItem;

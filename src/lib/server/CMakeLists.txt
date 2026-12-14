@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: MIT
 
 add_library(server STATIC
+  AppearanceOption.h
   BaseClientProxy.cpp
   BaseClientProxy.h
   ClientListener.cpp

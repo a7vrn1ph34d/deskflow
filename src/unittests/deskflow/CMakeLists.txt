@@ -77,6 +77,17 @@ create_test(
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/src/lib/deskflow"
 )
 
+# fork: the state file is a Unix thing ($XDG_RUNTIME_DIR)
+if(UNIX)
+  create_test(
+    NAME ServerAppearanceFileTests
+    DEPENDS app
+    LIBS arch base ${extra_libs}
+    SOURCE ServerAppearanceFileTests.cpp
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/src/lib/deskflow"
+  )
+endif()
+
 if(BUILD_X11_SUPPORT)
   create_test(
     NAME XkbLayoutParserTests

@@ -57,6 +57,18 @@ static const OptionID kOptionDefaultLockToComputerState = OPTION_CODE("LTSS");
 static const OptionID kOptionDisableLockToComputer = OPTION_CODE("DLTS");
 static const OptionID kOptionClipboardSharing = OPTION_CODE("CLPS");
 static const OptionID kOptionClipboardSharingSize = OPTION_CODE("CLSZ");
+// fork: the server's system appearance, sent when a client connects and each
+// time it changes; not sent while unknown. A client that follows it
+// (client/followServerAppearance) writes it to a state file, see
+// deskflow/ServerAppearanceFile.h. Clients that do not know the option ignore it.
+static const OptionID kOptionServerAppearance = OPTION_CODE("APPR");
+//@}
+
+//! @name Values of kOptionServerAppearance (fork)
+//@{
+inline static const uint32_t kServerAppearanceUnknown = 0; //!< never sent
+inline static const uint32_t kServerAppearanceLight = 1;
+inline static const uint32_t kServerAppearanceDark = 2;
 //@}
 
 //! @name Computer switch corner masks

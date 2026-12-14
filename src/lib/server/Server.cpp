@@ -23,6 +23,7 @@
 #include "deskflow/StreamChunker.h"
 #include "deskflow/ipc/CoreIpc.h"
 #include "net/TCPSocket.h"
+#include "server/AppearanceOption.h"
 #include "server/ClientListener.h"
 #include "server/ClientProxy.h"
 #include "server/ClientProxy1_6.h"
@@ -136,6 +137,10 @@ Server::Server(ServerConfig &config, PrimaryClient *primaryClient, deskflow::Com
       [this](const auto &e) { handleScreenZoomEvent(e); }
   );
   m_events->addHandler(
+      EventTypes::PrimaryComputerAppearance, m_primaryClient->getEventTarget(),
+      [this](const auto &e) { handleAppearanceEvent(e); }
+  );
+  m_events->addHandler(
       EventTypes::PrimaryScreenSaverActivated, m_primaryClient->getEventTarget(),
       [this](const auto &) { onScreensaver(true); }
   );
@@ -210,6 +215,7 @@ Server::~Server()
   m_events->removeHandler(PrimaryComputerTrackpadWheel, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryComputerTouch, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryComputerScreenZoom, m_primaryClient->getEventTarget());
+  m_events->removeHandler(PrimaryComputerAppearance, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryScreenSaverActivated, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryScreenSaverDeactivated, m_primaryClient->getEventTarget());
   m_events->removeHandler(PrimaryComputerFakeInputBegin, m_inputFilter);
@@ -1140,6 +1146,13 @@ void Server::sendOptions(BaseClientProxy *client) const
     }
   }
 
+  // fork: this computer's light/dark appearance, once it is known
+  if (client != m_primaryClient) {
+    deskflow::server::appendAppearanceOption(
+        optionsList, m_serverAppearance, Settings::value(Settings::Server::ShareAppearance).toBool()
+    );
+  }
+
   // send the options
   client->resetOptions();
   client->setOptions(optionsList);
@@ -1444,6 +1457,34 @@ void Server::handleScreenZoomEvent(const Event &event)
   }
   const auto *info = static_cast<IPlatformComputer::ScreenZoomInfo *>(event.getData());
   m_active->screenZoom(info->m_action, info->m_ratioMilli);
+}
+
+void Server::handleAppearanceEvent(const Event &event)
+{
+  // fork: the primary's light/dark appearance became known or changed
+  const auto *info = static_cast<IPlatformComputer::AppearanceInfo *>(event.getData());
+  if (info->m_appearance == m_serverAppearance) {
+    return;
+  }
+  m_serverAppearance = info->m_appearance;
+
+  const bool share = Settings::value(Settings::Server::ShareAppearance).toBool();
+  int told = 0;
+  if (share) {
+    // only this option: sendOptions() would reset the clients' other options
+    // (heartbeat, relative mouse moves) on the way
+    for (ClientList::const_iterator index = m_clients.begin(); index != m_clients.end(); ++index) {
+      BaseClientProxy *client = index->second;
+      if (client != m_primaryClient && deskflow::server::sendAppearanceOption(*client, m_serverAppearance)) {
+        ++told;
+      }
+    }
+  }
+  LOG_INFO(
+      "server appearance: %s, %s", deskflow::server::appearanceName(m_serverAppearance),
+      share ? (told == 0 ? "no client connected to tell" : "told the connected clients")
+            : "not shared (server/shareAppearance is off)"
+  );
 }
 
 void Server::handleSwitchWaitTimeout()

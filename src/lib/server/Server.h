@@ -353,6 +353,7 @@ private:
   void handleTrackpadWheelEvent(const Event &event); // fork
   void handleTouchEvent(const Event &event);         // fork
   void handleScreenZoomEvent(const Event &event);    // fork
+  void handleAppearanceEvent(const Event &event);    // fork
   void handleSwitchWaitTimeout();
   void handleClientDisconnected(BaseClientProxy *client);
   void handleClientCloseTimeout(BaseClientProxy *client);
@@ -461,6 +462,10 @@ private:
   ClipboardHub m_clipboardHub{"server"};
   // fork (clipboard history); after the hub, so it goes first
   std::unique_ptr<ClipboardHistoryService> m_clipboardHistory;
+
+  // fork: the primary's light/dark appearance (a kServerAppearance value;
+  // unknown until the primary reports it), see server/AppearanceOption.h
+  uint32_t m_serverAppearance = 0;
   bool hasLegacyClipboardClient() const;
 
   // used in hello message sent to the client

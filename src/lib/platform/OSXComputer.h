@@ -395,6 +395,15 @@ private:
 
   EventQueueTimer *m_axTimer;
 
+  // fork: this computer's light/dark appearance for the clients
+  // (EventTypes::PrimaryComputerAppearance, primary only): sent once after
+  // enable() and each time it changes, from Qt's style hints
+  struct AppearanceWatch;
+  void startAppearanceWatch();
+  void stopAppearanceWatch();
+  EventQueueTimer *m_appearanceTimer = nullptr;
+  std::shared_ptr<AppearanceWatch> m_appearanceWatch;
+
   // window object that gets user input events when the server
   // has focus.
   WindowRef m_hiddenWindow;

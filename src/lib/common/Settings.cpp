@@ -389,6 +389,10 @@ QVariant Settings::defaultValue(const QString &key)
   if (key == Client::ShareClipboard)
     return true;
 
+  // fork: on by default (see kOptionServerAppearance)
+  if (key == Client::FollowServerAppearance || key == Server::ShareAppearance)
+    return true;
+
   // fork: off by default (see OSXKeyRemap)
   if (key == Server::CapsLockAsF18)
     return false;

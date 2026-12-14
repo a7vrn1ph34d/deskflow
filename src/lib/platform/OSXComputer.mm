@@ -38,6 +38,10 @@
 #include "deskflow/TouchFrame.h"
 #include "base/ThreadPriority.h"
 #include "platform/CursorBalance.h"
+#include "deskflow/OptionTypes.h"
+
+#include <QGuiApplication>
+#include <QStyleHints>
 
 #include <AppKit/NSEvent.h>
 #include <AppKit/NSTouch.h>
@@ -980,6 +984,12 @@ void OSXComputer::enable()
   m_events->addHandler(EventTypes::Timer, m_axTimer, [this](const auto &) { checkAXPermissions(); });
 
   if (m_isPrimary) {
+    // fork: started from a timer, i.e. from inside the event loop: the watch
+    // adds events from the Qt main thread, which is only safe once the loop
+    // runs (EventQueue::addEvent takes no lock before that)
+    m_appearanceTimer = m_events->newOneShotTimer(0.001, nullptr);
+    m_events->addHandler(EventTypes::Timer, m_appearanceTimer, [this](const auto &) { startAppearanceWatch(); });
+
     // FIXME -- start watching jump zones
 
     // kCGEventTapOptionDefault = 0x00000000 (Missing in 10.4, so specified literally)
@@ -1046,8 +1056,90 @@ void OSXComputer::enable()
   }
 }
 
+// fork: the system appearance comes from Qt (QStyleHints::colorScheme, which
+// the cocoa platform plugin keeps current). QStyleHints belongs to the Qt
+// main thread, so the current value is read there and the change signal is
+// delivered there (context object qApp); both only add an event for the
+// event loop thread. The closures hold the event queue and the target
+// address, never this object: one that runs late adds an event nobody
+// handles.
+struct OSXComputer::AppearanceWatch
+{
+  std::mutex mutex;
+  bool stopped = false;
+  QMetaObject::Connection connection;
+
+  static void post(IEventQueue *events, void *target, Qt::ColorScheme scheme)
+  {
+    uint32_t appearance = kServerAppearanceUnknown;
+    if (scheme == Qt::ColorScheme::Light) {
+      appearance = kServerAppearanceLight;
+    } else if (scheme == Qt::ColorScheme::Dark) {
+      appearance = kServerAppearanceDark;
+    }
+    LOG_INFO(
+        "diag: system appearance is %s", appearance == kServerAppearanceLight  ? "light"
+                                         : appearance == kServerAppearanceDark ? "dark"
+                                                                               : "unknown (not sent)"
+    );
+    if (appearance != kServerAppearanceUnknown) {
+      events->addEvent(
+          Event(EventTypes::PrimaryComputerAppearance, target, IPrimaryComputer::AppearanceInfo::alloc(appearance))
+      );
+    }
+  }
+};
+
+void OSXComputer::startAppearanceWatch()
+{
+  if (m_appearanceTimer != nullptr) {
+    m_events->removeHandler(EventTypes::Timer, m_appearanceTimer);
+    m_events->deleteTimer(m_appearanceTimer);
+    m_appearanceTimer = nullptr;
+  }
+  auto *app = qobject_cast<QGuiApplication *>(QCoreApplication::instance());
+  if (app == nullptr || m_appearanceWatch) {
+    return; // no Qt GUI application (a unit test), or already watching
+  }
+  m_appearanceWatch = std::make_shared<AppearanceWatch>();
+  IEventQueue *events = m_events;
+  void *target = getEventTarget();
+  QMetaObject::invokeMethod(
+      app,
+      [watch = m_appearanceWatch, events, target]() {
+        std::scoped_lock lock{watch->mutex};
+        if (watch->stopped) {
+          return;
+        }
+        const QStyleHints *hints = QGuiApplication::styleHints();
+        watch->connection =
+            QObject::connect(hints, &QStyleHints::colorSchemeChanged, qApp, [events, target](Qt::ColorScheme scheme) {
+              AppearanceWatch::post(events, target, scheme);
+            });
+        AppearanceWatch::post(events, target, hints->colorScheme());
+      },
+      Qt::QueuedConnection
+  );
+}
+
+void OSXComputer::stopAppearanceWatch()
+{
+  if (m_appearanceTimer != nullptr) {
+    m_events->removeHandler(EventTypes::Timer, m_appearanceTimer);
+    m_events->deleteTimer(m_appearanceTimer);
+    m_appearanceTimer = nullptr;
+  }
+  if (auto watch = std::move(m_appearanceWatch)) {
+    m_appearanceWatch.reset();
+    std::scoped_lock lock{watch->mutex};
+    watch->stopped = true;
+    QObject::disconnect(watch->connection);
+  }
+}
+
 void OSXComputer::disable()
 {
+  stopAppearanceWatch(); // fork
   showCursor();
 
   // FIXME -- stop watching jump zones, stop capturing input

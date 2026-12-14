@@ -58,6 +58,8 @@ EiComputer::EiComputer(bool isPrimary, IEventQueue *events, bool usePortal)
 {
   deskflow::installRtkitThreadPriority(); // fork: highest scheduling for the input threads
   if (!isPrimary) {
+    // fork: no server yet, so a file left by a run that did not exit cleanly is wrong
+    m_serverAppearanceFile.removeLeftover();
     m_activity = std::make_unique<deskflow::UinputActivity>();
     m_kernelPointer = std::make_unique<deskflow::UinputPointer>();
     m_preferKernelPointer = Settings::value(Settings::Client::KernelPointer).toBool();
@@ -143,6 +145,8 @@ EiComputer::~EiComputer()
   m_events->removeHandler(EventTypes::DesktopShapeChanged, getEventTarget());
 
   cancelIdleEmulationTimer();
+
+  revokeServerAppearance(); // fork
 
   cleanupEi();
 
@@ -555,6 +559,15 @@ void EiComputer::enable()
 void EiComputer::disable()
 {
   m_activated = false;
+  // fork: disconnected from the server (Client::cleanupComputer)
+  revokeServerAppearance();
+}
+
+void EiComputer::revokeServerAppearance()
+{
+  if (m_serverAppearanceFile.revoke()) {
+    LOG_INFO("server appearance: no server any more, removed %s", m_serverAppearanceFile.path().c_str());
+  }
 }
 
 void EiComputer::cancelIdleEmulationTimer() const
@@ -754,6 +767,34 @@ void EiComputer::setOptions(const OptionsList &options)
         break;
       m_maximumClipboardSize = *it;
       LOG_DEBUG("computer received clipboard size limit: %zu KB", m_maximumClipboardSize);
+    } else if (*it == kOptionServerAppearance) {
+      // fork: the server's light/dark appearance -> state file (ServerAppearanceFile.h)
+      ++it;
+      if (it == options.end())
+        break;
+      const uint32_t appearance = *it;
+      const char *name = deskflow::ServerAppearanceFile::text(appearance);
+      if (m_isPrimary) {
+        continue;
+      }
+      if (!Settings::value(Settings::Client::FollowServerAppearance).toBool()) {
+        LOG_INFO(
+            "server appearance: %s (value %u), not followed (client/followServerAppearance is off)",
+            name ? name : "unknown", appearance
+        );
+      } else if (!m_serverAppearanceFile.isUsable()) {
+        LOG_INFO(
+            "server appearance: %s (value %u), not written: XDG_RUNTIME_DIR is not set", name ? name : "unknown",
+            appearance
+        );
+      } else if (name == nullptr) {
+        LOG_INFO("server appearance: value %u is neither light nor dark, treated as none", appearance);
+        revokeServerAppearance();
+      } else if (m_serverAppearanceFile.write(appearance)) {
+        LOG_INFO("server appearance: %s, wrote %s", name, m_serverAppearanceFile.path().c_str());
+      } else {
+        LOG_WARN("server appearance: %s, but failed to write %s", name, m_serverAppearanceFile.path().c_str());
+      }
     }
   }
 }

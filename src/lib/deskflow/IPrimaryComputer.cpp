@@ -86,6 +86,14 @@ IPrimaryComputer::ScreenZoomInfo *IPrimaryComputer::ScreenZoomInfo::alloc(uint8_
   return info;
 }
 
+IPrimaryComputer::AppearanceInfo *IPrimaryComputer::AppearanceInfo::alloc(uint32_t appearance)
+{
+  // fork
+  auto *info = (AppearanceInfo *)malloc(sizeof(AppearanceInfo));
+  info->m_appearance = appearance;
+  return info;
+}
+
 //
 // IPrimaryComputer::HotKeyInfo
 //

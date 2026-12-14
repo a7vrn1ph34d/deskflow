@@ -79,6 +79,15 @@ public:
     uint8_t m_action;
     int32_t m_ratioMilli;
   };
+  //! fork: system appearance event data (a kServerAppearance value, see OptionTypes.h)
+  class AppearanceInfo
+  {
+  public:
+    static AppearanceInfo *alloc(uint32_t appearance);
+
+  public:
+    uint32_t m_appearance;
+  };
   //! Hot key event data
   class HotKeyInfo
   {

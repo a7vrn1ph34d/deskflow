@@ -22,6 +22,12 @@ private Q_SLOTS:
   void keyRepeat();
   void keyUp_data();
   void keyUp();
+  // fork: the server's light/dark appearance (kOptionServerAppearance)
+  void appearanceChange_data();
+  void appearanceChange();
+  void appearanceChange_unknownSendsNothing();
+  void sendOptions_carriesAppearance_data();
+  void sendOptions_carriesAppearance();
 
 private:
   Log m_log;

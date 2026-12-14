@@ -194,6 +194,10 @@ enum class EventTypes : uint32_t
   /// fork: screen zoom gesture for the client. Event data is a pointer to ScreenZoomInfo.
   PrimaryComputerScreenZoom,
 
+  /// fork: the system appearance (light/dark) of the primary, sent when it is enabled and
+  /// each time it changes. Event data is a pointer to AppearanceInfo.
+  PrimaryComputerAppearance,
+
   /// This event is sent when screensaver is activated.
   PrimaryScreenSaverActivated,
 

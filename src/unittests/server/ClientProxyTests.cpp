@@ -9,6 +9,7 @@
 #include "../deskflow/MockEventQueue.h"
 #include "deskflow/AppUtil.h"
 #include "io/IStream.h"
+#include "server/AppearanceOption.h"
 #include "server/ClientProxy1_0.h"
 #include "server/ClientProxy1_1.h"
 #include "server/ClientProxy1_6.h"
@@ -219,6 +220,81 @@ void ClientProxyTests::keyUp()
 
   ProxyUnderTest test(minor);
   test.proxy->keyUp(kKey, kMask, kButton);
+  QCOMPARE(test.stream->take(), expected);
+}
+
+// fork: a change of the server's appearance goes to a client as one set-options
+// message holding only that option. No reset-options message: that would
+// restart the client's heartbeat and relative-mouse state.
+void ClientProxyTests::appearanceChange_data()
+{
+  QTest::addColumn<int>("minor");
+  QTest::addColumn<quint32>("appearance");
+  QTest::addColumn<QByteArray>("expected");
+
+  const auto light = "DSOP" + QByteArray::fromHex("00000002") + "APPR" + QByteArray::fromHex("00000001");
+  const auto dark = "DSOP" + QByteArray::fromHex("00000002") + "APPR" + QByteArray::fromHex("00000002");
+  QTest::newRow("1.0 dark") << 0 << quint32(kServerAppearanceDark) << dark;
+  QTest::newRow("1.6 light") << 6 << quint32(kServerAppearanceLight) << light;
+  QTest::newRow("1.8 light") << 8 << quint32(kServerAppearanceLight) << light;
+  QTest::newRow("1.8 dark") << 8 << quint32(kServerAppearanceDark) << dark;
+}
+
+void ClientProxyTests::appearanceChange()
+{
+  QFETCH(int, minor);
+  QFETCH(quint32, appearance);
+  QFETCH(QByteArray, expected);
+
+  ProxyUnderTest test(minor);
+  QVERIFY(deskflow::server::sendAppearanceOption(*test.proxy, appearance));
+  const auto bytes = test.stream->take();
+  QCOMPARE(bytes, expected);
+  QCOMPARE(bytes.count("DSOP"), 1);
+  QVERIFY(!bytes.contains("CROP"));
+}
+
+void ClientProxyTests::appearanceChange_unknownSendsNothing()
+{
+  ProxyUnderTest test(8);
+  QVERIFY(!deskflow::server::sendAppearanceOption(*test.proxy, kServerAppearanceUnknown));
+  QVERIFY(!deskflow::server::sendAppearanceOption(*test.proxy, 3));
+  QCOMPARE(test.stream->take(), QByteArray());
+}
+
+// What Server::sendOptions puts on the wire when a client connects or the
+// configuration is reloaded: reset, then every option, the appearance last.
+void ClientProxyTests::sendOptions_carriesAppearance_data()
+{
+  QTest::addColumn<quint32>("appearance");
+  QTest::addColumn<bool>("share");
+  QTest::addColumn<QByteArray>("expected");
+
+  const QByteArray reset = "CROP";
+  const auto relativeMoves = "MDLT" + QByteArray::fromHex("00000001");
+  const auto without = reset + "DSOP" + QByteArray::fromHex("00000002") + relativeMoves;
+  const auto withLight =
+      reset + "DSOP" + QByteArray::fromHex("00000004") + relativeMoves + "APPR" + QByteArray::fromHex("00000001");
+  const auto withDark =
+      reset + "DSOP" + QByteArray::fromHex("00000004") + relativeMoves + "APPR" + QByteArray::fromHex("00000002");
+
+  QTest::newRow("light") << quint32(kServerAppearanceLight) << true << withLight;
+  QTest::newRow("dark") << quint32(kServerAppearanceDark) << true << withDark;
+  QTest::newRow("unknown") << quint32(kServerAppearanceUnknown) << true << without;
+  QTest::newRow("dark, not shared") << quint32(kServerAppearanceDark) << false << without;
+}
+
+void ClientProxyTests::sendOptions_carriesAppearance()
+{
+  QFETCH(quint32, appearance);
+  QFETCH(bool, share);
+  QFETCH(QByteArray, expected);
+
+  ProxyUnderTest test(8);
+  OptionsList options{kOptionRelativeMouseMoves, 1};
+  deskflow::server::appendAppearanceOption(options, appearance, share);
+  test.proxy->resetOptions();
+  test.proxy->setOptions(options);
   QCOMPARE(test.stream->take(), expected);
 }
 

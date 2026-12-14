@@ -56,6 +56,9 @@ public:
     // fork: false = this client neither reads nor sets the local clipboard (the
     // login screen client: no Xwayland needed, nothing typed there leaves it)
     inline static const auto ShareClipboard = QStringLiteral("client/shareClipboard");
+    // fork: true = write the server's light/dark appearance (kOptionServerAppearance) to
+    // $XDG_RUNTIME_DIR/deskflow/server-appearance while connected (Linux client)
+    inline static const auto FollowServerAppearance = QStringLiteral("client/followServerAppearance");
     inline static const auto LanguageSync = QStringLiteral("client/languageSync");
     inline static const auto RemoteHost = QStringLiteral("client/remoteHost");
     inline static const auto XdpClipboardRetried = QStringLiteral("client/xdpClipboardRetried");
@@ -133,6 +136,8 @@ public:
   {
     // fork: Caps Lock sends F18 while the cursor is on a client (macOS server), see OSXKeyRemap
     inline static const auto CapsLockAsF18 = QStringLiteral("server/capsLockAsF18");
+    // fork: true = tell clients this computer's light/dark appearance (kOptionServerAppearance)
+    inline static const auto ShareAppearance = QStringLiteral("server/shareAppearance");
     inline static const auto ClipboardSize = QStringLiteral("server/clipboardSize");
     inline static const auto DefaultLockToComputerState = QStringLiteral("server/defaultLockToComputerState");
     inline static const auto DisableLockToComputer = QStringLiteral("server/disableLockToComputer");
@@ -320,6 +325,7 @@ private:
     , Client::UhidKeyboard
     , Client::RemoteDesktop
     , Client::ShareClipboard
+    , Client::FollowServerAppearance
     , Core::CoreMode
     , Core::Interface
     , Core::LastVersion
@@ -368,6 +374,7 @@ private:
     , Server::ExternalConfig
     , Server::ExternalConfigFile
     , Server::CapsLockAsF18
+    , Server::ShareAppearance
     , Server::GridHeight
     , Server::GridWidth
     , Server::Heartbeat
