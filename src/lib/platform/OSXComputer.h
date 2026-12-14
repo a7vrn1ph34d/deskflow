@@ -16,6 +16,7 @@
 #include "deskflow/PlatformComputer.h"
 #include "platform/OSXClipboard.h"
 #include "platform/OSXPowerManager.h"
+#include "platform/OSXSyntheticButton.h"
 
 #include <Carbon/Carbon.h>
 #include <IOKit/IOMessage.h>
@@ -223,6 +224,8 @@ private:
   // fork: client modifiers to restore after a posted key goes up (onSyntheticKey)
   KeyModifierMask m_syntheticRestore = 0;
   bool m_hasSyntheticRestore = false;
+  // fork: posted keys that went to the client as a mouse click (onSyntheticKey)
+  deskflow::osx::SyntheticButtonKeys m_syntheticAsButton;
   static CGEventRef
   handleCGInputEventSecondary(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon);
 

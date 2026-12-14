@@ -120,6 +120,7 @@ elseif(APPLE)
     OSXScreenSaverControl.h
     OSXScreenSaverUtil.h
     OSXScreenSaverUtil.m
+    OSXSyntheticButton.h
   )
 elseif(UNIX)
   set(PLATFORM_SOURCES

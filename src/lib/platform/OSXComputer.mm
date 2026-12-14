@@ -1121,6 +1121,8 @@ void OSXComputer::enter()
     setGlobalHotKeysEnabled(true);
     // fork: Caps Lock is Caps Lock again (see leave())
     deskflow::setCapsLockAsF18(false);
+    // fork: the releases of posted keys sent as clicks now go to macOS (onSyntheticKey)
+    m_syntheticAsButton.clear();
   } else {
     // reset buttons
     m_buttonState.reset();
@@ -2798,8 +2800,9 @@ void OSXComputer::onSyntheticKey(CGEventRef event)
   // client's previous modifiers once it goes up.
   static const CGEventFlags s_mods =
       kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
-  CGEventFlags flags =
-      (CGEventGetFlags(event) | CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState)) & s_mods;
+  const CGEventFlags eventFlags = CGEventGetFlags(event);
+  const CGEventFlags hidFlags = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState);
+  CGEventFlags flags = (eventFlags | hidFlags) & s_mods;
   const bool down = CGEventGetType(event) == kCGEventKeyDown;
   const auto keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
 
@@ -2817,14 +2820,34 @@ void OSXComputer::onSyntheticKey(CGEventRef event)
   }
 
   // Command+Left/Right from Logi Options+ (its back/forward buttons) -> mouse
-  // buttons 4/5, which mean back/forward on Linux. From any other program
-  // (Keyboard Maestro, a test tool...) they stay keys: Command+Left/Right is
-  // line start/end in text.
-  static const int64_t s_kVK_LeftArrow = 0x7B;
-  static const int64_t s_kVK_RightArrow = 0x7C;
-  if (flags == kCGEventFlagMaskCommand && (keycode == s_kVK_LeftArrow || keycode == s_kVK_RightArrow) &&
-      isOptionsPlus(CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID))) {
-    onMouseButton(down, keycode == s_kVK_LeftArrow ? 4 : 5);
+  // buttons 4/5, which mean back/forward on Linux (see OSXSyntheticButton.h).
+  // The press sends the whole click; the key's auto-repeats and its release
+  // are swallowed whatever flags they carry.
+  using deskflow::osx::SyntheticKeyAction;
+  const bool repeat = CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0;
+  const int64_t pid = CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID);
+  const bool arrow = keycode == deskflow::osx::kSyntheticLeftArrow || keycode == deskflow::osx::kSyntheticRightArrow;
+  uint16_t asButton = 0;
+  if (arrow && down && !repeat) {
+    asButton = deskflow::osx::syntheticKeyButton(flags, keycode, isOptionsPlus(pid));
+  }
+  const SyntheticKeyAction action = m_syntheticAsButton.onKey(down, repeat, keycode, asButton);
+  if (arrow && pid > 0) {
+    LOG_INFO(
+        "diag: posted %s arrow %s%s (key %lld, flags 0x%llx, HID state 0x%llx) from pid %lld: %s",
+        keycode == deskflow::osx::kSyntheticLeftArrow ? "left" : "right", down ? "down" : "up", repeat ? " (repeat)" : "",
+        (long long)keycode, (unsigned long long)eventFlags, (unsigned long long)hidFlags, (long long)pid,
+        action == SyntheticKeyAction::Click     ? (asButton == 4 ? "click of button 4 (back)" : "click of button 5 (forward)")
+        : action == SyntheticKeyAction::Swallow ? "swallowed (sent as a click on its press)"
+                                                : "sent as a key"
+    );
+  }
+  if (action == SyntheticKeyAction::Click) {
+    onMouseButton(true, asButton);
+    onMouseButton(false, asButton);
+    return;
+  }
+  if (action == SyntheticKeyAction::Swallow) {
     return;
   }
 
