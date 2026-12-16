@@ -8,8 +8,6 @@ set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
 if(APPLE)
   set (platform_sources
-    LinkStatusItem.h
-    LinkStatusItem.mm
     OSXHelpers.h
     OSXHelpers.mm
     clipboard/PasteTarget.h

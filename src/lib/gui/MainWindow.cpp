@@ -37,12 +37,15 @@
 
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QFileDialog>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMenu>
 #include <QMenuBar>
+#include <QPainter>
+#include <QPixmap>
 #include <QMessageBox>
 #include <QNetworkAccessManager>
 #include <QNetworkInterface>
@@ -59,7 +62,6 @@
 
 #if defined(Q_OS_MACOS)
 #include <ApplicationServices/ApplicationServices.h>
-#include "gui/LinkStatusItem.h"
 #endif
 
 using namespace deskflow::gui;
@@ -174,12 +176,6 @@ MainWindow::MainWindow()
 }
 MainWindow::~MainWindow()
 {
-#ifdef Q_OS_MACOS
-  // fork: removes the NSStatusItem in its destructor
-  delete m_linkStatusItem;
-  m_linkStatusItem = nullptr;
-#endif
-
   // Stop network monitoring
   if (m_networkMonitor) {
     m_networkMonitor->stopMonitoring();
@@ -271,10 +267,8 @@ void MainWindow::connectSlots()
   );
   connect(&m_coreProcess, &CoreProcess::securityLevelChanged, m_statusBar, &StatusBar::setSecurityLevel);
 
-#ifdef Q_OS_MACOS
   // fork: link latency samples are UI data, not log lines
   connect(&m_coreProcess, &CoreProcess::linkStatus, this, &MainWindow::handleLinkStatus);
-#endif
 
   connect(m_actionAbout, &QAction::triggered, this, &MainWindow::openAboutDialog);
   connect(m_actionMinimize, &QAction::triggered, this, &MainWindow::hide);
@@ -465,11 +459,9 @@ void MainWindow::clearSettings()
   m_coreProcess.stop();
   m_coreProcess.clearSettings();
 
-#ifdef Q_OS_MACOS
-  delete m_linkStatusItem;
-  m_linkStatusItem = nullptr;
+  m_linkStatusServerRunning = false;
   m_linkStatusByClient.clear();
-#endif
+  refreshLinkStatusActions();
 
   m_saveOnExit = false;
   diagnostic::clearSettings(true);
@@ -815,6 +807,12 @@ void MainWindow::createMenuBar()
 void MainWindow::setupTrayIcon()
 {
   auto trayMenu = new QMenu(this);
+  // fork: link latency to the clients first, read at a glance when the menu opens
+  m_actionLinkLatency = trayMenu->addAction(QString());
+  m_actionLinkDetail = trayMenu->addAction(QString());
+  m_actionLinkStall = trayMenu->addAction(QString());
+  m_actionLinkSeparator = trayMenu->addSeparator();
+  refreshLinkStatusActions();
   // fork: the history has one look, the popup's (as Maccy's menu-bar icon opens its popup)
   trayMenu->addAction(m_actionClipboardHistory);
   connect(trayMenu, &QMenu::aboutToShow, this, &MainWindow::updateClipboardHistoryAction);
@@ -900,40 +898,82 @@ void MainWindow::handleLogLine(const QString &line)
   m_logDock->appendLine(line);
 }
 
-#ifdef Q_OS_MACOS
 void MainWindow::handleLinkStatus(const ::deskflow::LinkStatusLine &status)
 {
   if (m_coreProcess.mode() != CoreMode::Server) {
     return;
   }
-
-  if (m_linkStatusItem == nullptr) {
-    m_linkStatusItem = new LinkStatusItem();
-    m_linkStatusByClient.clear();
-  }
-
   // No throttle here: the core already writes at most one line per client every 500 ms.
+  m_linkStatusServerRunning = true;
   m_linkStatusByClient.insert(QString::fromStdString(status.clientName), status);
+  refreshLinkStatusActions();
+}
 
-  if (m_linkStatusByClient.isEmpty()) {
-    m_linkStatusItem->setNoClients();
+void MainWindow::refreshLinkStatusActions()
+{
+  if (m_actionLinkLatency == nullptr) {
+    return;
+  }
+  const bool show = m_linkStatusServerRunning;
+  for (auto *action : {m_actionLinkLatency, m_actionLinkDetail, m_actionLinkStall, m_actionLinkSeparator}) {
+    action->setVisible(show);
+  }
+  if (!show) {
     return;
   }
 
-  // Multiple clients: show the one with the largest delay; the menu names it.
-  ::deskflow::LinkStatusLine worst;
-  bool found = false;
-  for (const auto &candidate : m_linkStatusByClient) {
-    if (!found || candidate.delayMs > worst.delayMs) {
-      worst = candidate;
-      found = true;
+  // Multiple clients: show the one with the largest delay and name it.
+  const ::deskflow::LinkStatusLine *worst = nullptr;
+  for (const auto &candidate : std::as_const(m_linkStatusByClient)) {
+    if (worst == nullptr || candidate.delayMs > worst->delayMs) {
+      worst = &candidate;
     }
   }
-  if (found) {
-    m_linkStatusItem->update(worst);
+
+  // A coloured dot carries the level (the text stays in the menu's own colour).
+  static const auto dot = [](const QColor &color) {
+    QPixmap pixmap(32, 32);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(color);
+    painter.drawEllipse(QRectF(6, 6, 20, 20));
+    return QIcon(pixmap);
+  };
+
+  if (worst == nullptr) {
+    m_actionLinkLatency->setText(tr("Latency: no client connected"));
+    m_actionLinkLatency->setIcon(QIcon());
+    m_actionLinkDetail->setVisible(false);
+    m_actionLinkStall->setVisible(false);
+    return;
+  }
+
+  QColor color(QStringLiteral("#34c759")); // ok, below 30 ms
+  if (worst->level == ::deskflow::LinkLatencyLevel::Slow) {
+    color = QColor(QStringLiteral("#ff9500")); // 30-100 ms
+  } else if (worst->level == ::deskflow::LinkLatencyLevel::Stall) {
+    color = QColor(QStringLiteral("#ff3b30")); // above 100 ms
+  }
+  m_actionLinkLatency->setIcon(dot(color));
+  m_actionLinkLatency->setText(
+      tr("Latency %1 ms to %2").arg(worst->delayMs).arg(QString::fromStdString(worst->clientName))
+  );
+  m_actionLinkDetail->setText(tr("Round trip %1 ms (avg %2 ms), unsent %3 B, retransmits %4")
+                                  .arg(worst->rttcur)
+                                  .arg(worst->srtt)
+                                  .arg(worst->unacked)
+                                  .arg(worst->retransDelta));
+  if (worst->lastStallAtSec > 0) {
+    const auto when = QDateTime::fromSecsSinceEpoch(worst->lastStallAtSec).toString(QStringLiteral("HH:mm:ss"));
+    m_actionLinkStall->setText(
+        tr("Last stall at %1, %2 s").arg(when, QString::number(worst->lastStallMs / 1000.0, 'f', 1))
+    );
+  } else {
+    m_actionLinkStall->setText(tr("No stall since the server started"));
   }
 }
-#endif
 
 void MainWindow::handleUnrecognisedClient(const QString &clientName)
 {
@@ -1131,20 +1171,16 @@ void MainWindow::coreProcessStateChanged(ProcessState state)
     }
   }
 
-#ifdef Q_OS_MACOS
-  // fork: the menu-bar readout exists only while the server core is running
+  // fork: the latency lines exist only while the server core is running
   if (state == Started && m_coreProcess.mode() == CoreMode::Server) {
-    if (m_linkStatusItem == nullptr) {
-      m_linkStatusItem = new LinkStatusItem();
-    }
+    m_linkStatusServerRunning = true;
     m_linkStatusByClient.clear();
-    m_linkStatusItem->setNoClients();
-  } else if (state != Started && state != Starting && state != RetryPending && m_linkStatusItem != nullptr) {
-    delete m_linkStatusItem;
-    m_linkStatusItem = nullptr;
+    refreshLinkStatusActions();
+  } else if (state != Started && state != Starting && state != RetryPending && m_linkStatusServerRunning) {
+    m_linkStatusServerRunning = false;
     m_linkStatusByClient.clear();
+    refreshLinkStatusActions();
   }
-#endif
 
   if (state == Started || state == Starting || state == RetryPending) {
     disconnect(ui->btnToggleCore, &QPushButton::clicked, m_actionStartCore, &QAction::trigger);
@@ -1400,9 +1436,8 @@ void MainWindow::serverClientsChanged(const QStringList &clients)
     return;
   m_statusBar->setServerClients(clients);
 
-#ifdef Q_OS_MACOS
   // fork: drop samples for clients that are no longer connected
-  if (m_linkStatusItem != nullptr) {
+  if (m_linkStatusServerRunning) {
     QSet<QString> connected;
     for (const auto &client : clients) {
       connected.insert(client);
@@ -1416,11 +1451,8 @@ void MainWindow::serverClientsChanged(const QStringList &clients)
     for (const auto &name : stale) {
       m_linkStatusByClient.remove(name);
     }
-    if (m_linkStatusByClient.isEmpty()) {
-      m_linkStatusItem->setNoClients();
-    }
+    refreshLinkStatusActions();
   }
-#endif
 }
 
 void MainWindow::daemonIpcClientConnectionFailed()
