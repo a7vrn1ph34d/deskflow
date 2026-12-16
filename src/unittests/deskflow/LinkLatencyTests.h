@@ -1,0 +1,24 @@
+/*
+ * Deskflow -- mouse and keyboard sharing utility
+ * SPDX-FileCopyrightText: (C) 2026 Deskflow Developers
+ * SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception
+ */
+
+#pragma once
+
+#include <QTest>
+
+class LinkLatencyTests : public QObject
+{
+  Q_OBJECT
+
+private Q_SLOTS:
+  void backlog_onlyWhileNothingComesBack();
+  void window_oneSecondMax();
+  void staleRtt_fallsBackToSmoothed();
+  void level_boundaries();
+  void stall_measuredFromWaitStartToFirstLowSample();
+  void retransmits_countedOverLastSecond();
+  void statusLine_roundTripWithSpacedName();
+  void statusLine_rejectsOtherLines();
+};

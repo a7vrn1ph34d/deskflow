@@ -8,6 +8,7 @@
 #include "CoreProcess.h"
 
 #include "common/ExitCodes.h"
+#include "deskflow/LinkLatency.h"
 #include "gui/ipc/CoreIpcClient.h"
 #include "gui/ipc/DaemonIpcClient.h"
 
@@ -369,6 +370,18 @@ void CoreProcess::handleLogLines(const QString &text)
       }
     }
 #endif
+
+    // fork: link latency samples are UI data on a private stdout channel, not
+    // log lines. Parse and consume them here so they never reach logLine (and
+    // hence not the log view or the log file).
+    static const QString linkPrefix = QStringLiteral("DESKFLOW_LINK ");
+    if (line.startsWith(linkPrefix)) {
+      const auto status = deskflow::parseLinkStatusLine(line.toStdString());
+      if (status.has_value()) {
+        Q_EMIT linkStatus(*status);
+      }
+      continue;
+    }
 
     Q_EMIT logLine(line);
   }

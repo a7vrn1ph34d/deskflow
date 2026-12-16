@@ -59,6 +59,7 @@
 
 #if defined(Q_OS_MACOS)
 #include <ApplicationServices/ApplicationServices.h>
+#include "gui/LinkStatusItem.h"
 #endif
 
 using namespace deskflow::gui;
@@ -173,6 +174,12 @@ MainWindow::MainWindow()
 }
 MainWindow::~MainWindow()
 {
+#ifdef Q_OS_MACOS
+  // fork: removes the NSStatusItem in its destructor
+  delete m_linkStatusItem;
+  m_linkStatusItem = nullptr;
+#endif
+
   // Stop network monitoring
   if (m_networkMonitor) {
     m_networkMonitor->stopMonitoring();
@@ -263,6 +270,11 @@ void MainWindow::connectSlots()
       &m_coreProcess, &CoreProcess::daemonIpcClientConnectionFailed, this, &MainWindow::daemonIpcClientConnectionFailed
   );
   connect(&m_coreProcess, &CoreProcess::securityLevelChanged, m_statusBar, &StatusBar::setSecurityLevel);
+
+#ifdef Q_OS_MACOS
+  // fork: link latency samples are UI data, not log lines
+  connect(&m_coreProcess, &CoreProcess::linkStatus, this, &MainWindow::handleLinkStatus);
+#endif
 
   connect(m_actionAbout, &QAction::triggered, this, &MainWindow::openAboutDialog);
   connect(m_actionMinimize, &QAction::triggered, this, &MainWindow::hide);
@@ -452,6 +464,12 @@ void MainWindow::clearSettings()
 
   m_coreProcess.stop();
   m_coreProcess.clearSettings();
+
+#ifdef Q_OS_MACOS
+  delete m_linkStatusItem;
+  m_linkStatusItem = nullptr;
+  m_linkStatusByClient.clear();
+#endif
 
   m_saveOnExit = false;
   diagnostic::clearSettings(true);
@@ -882,6 +900,41 @@ void MainWindow::handleLogLine(const QString &line)
   m_logDock->appendLine(line);
 }
 
+#ifdef Q_OS_MACOS
+void MainWindow::handleLinkStatus(const ::deskflow::LinkStatusLine &status)
+{
+  if (m_coreProcess.mode() != CoreMode::Server) {
+    return;
+  }
+
+  if (m_linkStatusItem == nullptr) {
+    m_linkStatusItem = new LinkStatusItem();
+    m_linkStatusByClient.clear();
+  }
+
+  // No throttle here: the core already writes at most one line per client every 500 ms.
+  m_linkStatusByClient.insert(QString::fromStdString(status.clientName), status);
+
+  if (m_linkStatusByClient.isEmpty()) {
+    m_linkStatusItem->setNoClients();
+    return;
+  }
+
+  // Multiple clients: show the one with the largest delay; the menu names it.
+  ::deskflow::LinkStatusLine worst;
+  bool found = false;
+  for (const auto &candidate : m_linkStatusByClient) {
+    if (!found || candidate.delayMs > worst.delayMs) {
+      worst = candidate;
+      found = true;
+    }
+  }
+  if (found) {
+    m_linkStatusItem->update(worst);
+  }
+}
+#endif
+
 void MainWindow::handleUnrecognisedClient(const QString &clientName)
 {
   if (m_ignoredClients.contains(clientName)) {
@@ -1077,6 +1130,21 @@ void MainWindow::coreProcessStateChanged(ProcessState state)
       Settings::setValue(Settings::Gui::ShownServerFirstStartMessage, true);
     }
   }
+
+#ifdef Q_OS_MACOS
+  // fork: the menu-bar readout exists only while the server core is running
+  if (state == Started && m_coreProcess.mode() == CoreMode::Server) {
+    if (m_linkStatusItem == nullptr) {
+      m_linkStatusItem = new LinkStatusItem();
+    }
+    m_linkStatusByClient.clear();
+    m_linkStatusItem->setNoClients();
+  } else if (state != Started && state != Starting && state != RetryPending && m_linkStatusItem != nullptr) {
+    delete m_linkStatusItem;
+    m_linkStatusItem = nullptr;
+    m_linkStatusByClient.clear();
+  }
+#endif
 
   if (state == Started || state == Starting || state == RetryPending) {
     disconnect(ui->btnToggleCore, &QPushButton::clicked, m_actionStartCore, &QAction::trigger);
@@ -1331,6 +1399,28 @@ void MainWindow::serverClientsChanged(const QStringList &clients)
   if (m_coreProcess.mode() != CoreMode::Server || !m_coreProcess.isStarted())
     return;
   m_statusBar->setServerClients(clients);
+
+#ifdef Q_OS_MACOS
+  // fork: drop samples for clients that are no longer connected
+  if (m_linkStatusItem != nullptr) {
+    QSet<QString> connected;
+    for (const auto &client : clients) {
+      connected.insert(client);
+    }
+    QStringList stale;
+    for (auto it = m_linkStatusByClient.cbegin(); it != m_linkStatusByClient.cend(); ++it) {
+      if (!connected.contains(it.key())) {
+        stale.append(it.key());
+      }
+    }
+    for (const auto &name : stale) {
+      m_linkStatusByClient.remove(name);
+    }
+    if (m_linkStatusByClient.isEmpty()) {
+      m_linkStatusItem->setNoClients();
+    }
+  }
+#endif
 }
 
 void MainWindow::daemonIpcClientConnectionFailed()

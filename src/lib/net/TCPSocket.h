@@ -57,6 +57,8 @@ public:
   // IDataSocket overrides
   void setLowLatency(bool lowLatency) override;
   void connect(const NetworkAddress &) override;
+  //! fork: query the underlying TCP fd, including when wrapped by SecureSocket
+  bool getTcpConnectionInfo(IArchNetwork::TcpConnectionInfo &info) const override;
 
   virtual ISocketMultiplexerJob *newJob();
 

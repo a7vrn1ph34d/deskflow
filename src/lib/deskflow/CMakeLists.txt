@@ -73,6 +73,8 @@ add_library(${lib_name} STATIC ${PLATFORM_CODE}
   KeyMap.h
   KeyState.cpp
   KeyState.h
+  LinkLatency.cpp
+  LinkLatency.h
   MaccyImport.cpp
   MaccyImport.h
   MouseTypes.h

@@ -9,6 +9,7 @@
 
 #include "common/Enums.h"
 #include "common/Settings.h"
+#include "deskflow/LinkLatency.h"
 #include "gui/FileTail.h"
 #include "gui/config/ServerConfig.h"
 
@@ -85,6 +86,8 @@ public:
 Q_SIGNALS:
   void error(deskflow::gui::CoreProcess::Error error);
   void logLine(const QString &line);
+  //! fork: one parsed DESKFLOW_LINK status line from the server core (macOS menu-bar latency)
+  void linkStatus(const ::deskflow::LinkStatusLine &status);
   void connectionStateChanged(deskflow::core::ConnectionState state);
   void processStateChanged(deskflow::core::ProcessState state);
   void secureSocket(bool enabled);

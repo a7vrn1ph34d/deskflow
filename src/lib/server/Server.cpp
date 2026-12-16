@@ -17,11 +17,14 @@
 #include "deskflow/DeskflowException.h"
 #include "deskflow/KeyMap.h"
 #include "deskflow/IPlatformComputer.h"
+#include "deskflow/LinkLatency.h"
 #include "deskflow/OptionTypes.h"
 #include "deskflow/PacketStreamFilter.h"
 #include "deskflow/ProtocolTypes.h"
 #include "deskflow/StreamChunker.h"
 #include "deskflow/ipc/CoreIpc.h"
+#include "io/StreamFilter.h"
+#include "net/IDataSocket.h"
 #include "net/TCPSocket.h"
 #include "server/AppearanceOption.h"
 #include "server/ClientListener.h"
@@ -34,7 +37,9 @@
 #include <algorithm>
 #include <array>
 #endif
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -221,6 +226,12 @@ Server::~Server()
   m_events->removeHandler(PrimaryComputerFakeInputBegin, m_inputFilter);
   m_events->removeHandler(PrimaryComputerFakeInputEnd, m_inputFilter);
   m_events->removeHandler(Timer, this);
+  if (m_linkLatencyTimer != nullptr) {
+    // fork: the menu-bar link timer targets its own timer, not this
+    m_events->removeHandler(EventTypes::Timer, m_linkLatencyTimer);
+    m_events->deleteTimer(m_linkLatencyTimer);
+    m_linkLatencyTimer = nullptr;
+  }
   stopSwitch();
 
   try {
@@ -2138,6 +2149,7 @@ bool Server::addClient(BaseClientProxy *client)
   // add to list
   m_clientSet.insert(client);
   m_clients.try_emplace(name, client);
+  updateLinkLatencyTimer();
 
   // initialize client data
   int32_t x;
@@ -2172,6 +2184,7 @@ bool Server::removeClient(BaseClientProxy *client)
   // remove from list
   m_clients.erase(getName(client));
   m_clientSet.erase(i);
+  updateLinkLatencyTimer();
 
   return true;
 }
@@ -2255,6 +2268,101 @@ void Server::removeOldClient(BaseClientProxy *client)
     m_oldClients.erase(i);
     if (m_clients.size() == 1 && m_oldClients.empty()) {
       m_events->addEvent(Event(ServerDisconnected, this));
+    }
+  }
+}
+
+void Server::updateLinkLatencyTimer()
+{
+#if defined(__APPLE__)
+  bool hasRemote = false;
+  for (const auto &[name, client] : m_clients) {
+    if (client != m_primaryClient) {
+      hasRemote = true;
+      break;
+    }
+  }
+
+  if (hasRemote && m_linkLatencyTimer == nullptr) {
+    // Target the timer itself: the one-shot switch-wait timer already owns the
+    // Timer handler whose target is `this`, and adding another would replace it.
+    m_linkLatencyTimer = m_events->newTimer(0.25, nullptr);
+    m_events->addHandler(EventTypes::Timer, m_linkLatencyTimer, [this](const auto &) { sampleLinkLatency(); });
+  } else if (!hasRemote && m_linkLatencyTimer != nullptr) {
+    m_events->removeHandler(EventTypes::Timer, m_linkLatencyTimer);
+    m_events->deleteTimer(m_linkLatencyTimer);
+    m_linkLatencyTimer = nullptr;
+    m_linkClients.clear();
+  }
+#else
+  // Link latency is a macOS-server-only feature; on other platforms no timer runs.
+#endif
+}
+
+void Server::sampleLinkLatency()
+{
+  const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::system_clock::now().time_since_epoch()
+  )
+                       .count();
+
+  for (const auto &[name, client] : m_clients) {
+    if (client == m_primaryClient) {
+      continue;
+    }
+    // The proxy holds a PacketStreamFilter (and, with TLS, the socket is a
+    // SecureSocket); peel the filters off until the data socket appears.
+    IDataSocket *dataSocket = nullptr;
+    for (deskflow::IStream *stream = client->getStream(); stream != nullptr;) {
+      if ((dataSocket = dynamic_cast<IDataSocket *>(stream)) != nullptr) {
+        break;
+      }
+      const auto *filter = dynamic_cast<StreamFilter *>(stream);
+      stream = filter != nullptr ? filter->getStream() : nullptr;
+    }
+    if (dataSocket == nullptr) {
+      continue;
+    }
+    IArchNetwork::TcpConnectionInfo info;
+    if (!dataSocket->getTcpConnectionInfo(info)) {
+      continue;
+    }
+
+    deskflow::LinkLatencySample sample{
+        now, info.rttcurMs, info.srttMs, info.unackedBytes, info.retransmitPackets, info.rxPackets
+    };
+    auto &state = m_linkClients[name];
+    const auto result = state.latency.addSample(sample);
+
+    deskflow::LinkStatusLine line;
+    line.clientName = name;
+    line.delayMs = result.delayMs;
+    line.level = result.level;
+    line.rttcur = sample.rttcur;
+    line.srtt = sample.srtt;
+    line.unacked = sample.unacked;
+    line.backlogMs = result.backlogMs;
+    line.retransDelta = result.retransDelta;
+    line.lastStallAtSec = result.lastStallAtSec;
+    line.lastStallMs = result.lastStallMs;
+
+    const auto text = deskflow::formatLinkStatusLine(line);
+    const bool changed = text != state.lastLine;
+    const auto interval = changed ? 500 : 2000;
+    if (state.lastLine.empty() || now - state.lastPrintMs >= interval) {
+      // Deliberately not CLOG: this is machine-readable UI data, not a log line.
+      std::printf("%s\n", text.c_str());
+      std::fflush(stdout);
+      state.lastLine = text;
+      state.lastPrintMs = now;
+    }
+
+    if (result.stallJustEnded && result.endedStallDurationMs >= 200) {
+      LOG_INFO(
+          "link stall: client %s, %lld ms, peak unacked %lld B, peak rtt %lld ms", name.c_str(),
+          static_cast<long long>(result.endedStallDurationMs), static_cast<long long>(result.endedStallPeakUnacked),
+          static_cast<long long>(result.endedStallPeakRtt)
+      );
     }
   }
 }

@@ -16,6 +16,7 @@
 #include "deskflow/ClipboardSync.h"
 #include "deskflow/ClipboardTypes.h"
 #include "deskflow/KeyTypes.h"
+#include "deskflow/LinkLatency.h"
 #include "deskflow/MouseTypes.h"
 #include "server/Config.h"
 
@@ -338,6 +339,10 @@ private:
   // process options from configuration
   void processOptions();
 
+  // fork: menu-bar link latency (macOS): event-queue timer and per-client state
+  void updateLinkLatencyTimer();
+  void sampleLinkLatency();
+
   // event handlers
   void handleShapeChanged(BaseClientProxy *client);
   void handleClipboardGrabbed(const Event &event, BaseClientProxy *client);
@@ -454,6 +459,17 @@ private:
   // all old connections that we're waiting to hangup
   using OldClients = std::map<BaseClientProxy *, EventQueueTimer *>;
   OldClients m_oldClients;
+
+  // fork: menu-bar link latency. The timer only exists while a remote client
+  // is connected; both it and the state live on the core's event-queue thread.
+  struct LinkClientState
+  {
+    deskflow::LinkLatency latency;
+    std::string lastLine;
+    int64_t lastPrintMs = 0;
+  };
+  EventQueueTimer *m_linkLatencyTimer = nullptr;
+  std::map<std::string, LinkClientState> m_linkClients;
 
   // clipboard cache
   ClipboardInfo m_clipboards[kClipboardEnd];

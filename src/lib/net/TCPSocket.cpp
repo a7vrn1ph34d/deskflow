@@ -321,6 +321,15 @@ void TCPSocket::setLowLatency(bool lowLatency)
   }
 }
 
+bool TCPSocket::getTcpConnectionInfo(IArchNetwork::TcpConnectionInfo &info) const
+{
+  Lock lock(&m_mutex);
+  if (m_socket == nullptr) {
+    return false;
+  }
+  return ARCH->getTcpConnectionInfo(m_socket, info);
+}
+
 TCPSocket::JobResult TCPSocket::doRead()
 {
   uint8_t buffer[4096];

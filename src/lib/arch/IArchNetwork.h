@@ -98,6 +98,21 @@ public:
     unsigned short m_revents;
   };
 
+  //! Kernel TCP counters for one connected socket.
+  /*!
+  Fill from the OS only when supported; on other platforms the query returns false.
+  RTT values are milliseconds, unacked bytes include data in flight, and the
+  retransmit and received-packet counts are cumulative for the connection.
+  */
+  struct TcpConnectionInfo
+  {
+    int64_t rttcurMs = 0;
+    int64_t srttMs = 0;
+    int64_t unackedBytes = 0;
+    uint64_t retransmitPackets = 0;
+    uint64_t rxPackets = 0;
+  };
+
   //! @name manipulators
   //@{
 
@@ -259,6 +274,12 @@ public:
   virtual std::string setLowLatencyQosOnSocket(ArchSocket) = 0;
   //! fork: undo setLowLatencyQosOnSocket (best effort); same return value
   virtual std::string setBestEffortQosOnSocket(ArchSocket) = 0;
+
+  //! Read the kernel's TCP connection counters. false: not supported / no socket.
+  virtual bool getTcpConnectionInfo(ArchSocket, TcpConnectionInfo &)
+  {
+    return false;
+  }
 
   //! Create an "any" network address
   virtual ArchNetAddress newAnyAddr(AddressFamily) = 0;

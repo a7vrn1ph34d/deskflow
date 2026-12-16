@@ -22,7 +22,10 @@
 #include "net/Fingerprint.h"
 
 #ifdef Q_OS_MACOS
+#include "gui/LinkStatusItem.h"
 #include "gui/OSXHelpers.h"
+
+#include <QHash>
 #endif
 
 class QAction;
@@ -137,6 +140,8 @@ private:
   void secureSocket(bool secureSocket);
   void connectSlots();
   void handleLogLine(const QString &line);
+  //! fork: update the macOS menu-bar latency readout from a core sample
+  void handleLinkStatus(const ::deskflow::LinkStatusLine &status);
   void updateFingerprintButton();
   void updateComputerName();
   void saveSettings() const;
@@ -241,4 +246,10 @@ private:
   QStringList m_serverStartIPs;
   QString m_serverStartSuggestedIP;
   QUrl m_helpPath;
+
+#ifdef Q_OS_MACOS
+  // fork: the menu-bar link latency readout (macOS server only)
+  deskflow::gui::LinkStatusItem *m_linkStatusItem = nullptr;
+  QHash<QString, ::deskflow::LinkStatusLine> m_linkStatusByClient;
+#endif
 };

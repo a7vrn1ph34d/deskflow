@@ -24,6 +24,10 @@
 #include <netinet/tcp.h>
 #endif
 
+#if defined(__APPLE__)
+#include <netinet/tcp.h> // TCP_CONNECTION_INFO and struct tcp_connection_info
+#endif
+
 static const int s_family[] = {
     PF_UNSPEC,
     PF_INET,
@@ -453,6 +457,33 @@ bool ArchNetworkBSD::setReuseAddrOnSocket(ArchSocket s, bool reuse)
 std::string ArchNetworkBSD::setLowLatencyQosOnSocket(ArchSocket s)
 {
   return setQosOnSocket(s, true);
+}
+
+bool ArchNetworkBSD::getTcpConnectionInfo(ArchSocket s, TcpConnectionInfo &info)
+{
+#if defined(__APPLE__)
+  if (s == nullptr) {
+    return false;
+  }
+
+  struct tcp_connection_info tcpInfo;
+  memset(&tcpInfo, 0, sizeof(tcpInfo));
+  auto size = static_cast<socklen_t>(sizeof(tcpInfo));
+  if (getsockopt(s->m_fd, IPPROTO_TCP, TCP_CONNECTION_INFO, reinterpret_cast<optval_t *>(&tcpInfo), &size) == -1) {
+    return false;
+  }
+
+  info.rttcurMs = static_cast<int64_t>(tcpInfo.tcpi_rttcur);
+  info.srttMs = static_cast<int64_t>(tcpInfo.tcpi_srtt);
+  info.unackedBytes = static_cast<int64_t>(tcpInfo.tcpi_snd_sbbytes);
+  info.retransmitPackets = static_cast<uint64_t>(tcpInfo.tcpi_txretransmitpackets);
+  info.rxPackets = static_cast<uint64_t>(tcpInfo.tcpi_rxpackets);
+  return true;
+#else
+  static_cast<void>(s);
+  static_cast<void>(info);
+  return false;
+#endif
 }
 
 std::string ArchNetworkBSD::setBestEffortQosOnSocket(ArchSocket s)

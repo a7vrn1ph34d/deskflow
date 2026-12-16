@@ -90,6 +90,7 @@ public:
   bool setReuseAddrOnSocket(ArchSocket, bool reuse) override;
   std::string setLowLatencyQosOnSocket(ArchSocket) override;
   std::string setBestEffortQosOnSocket(ArchSocket) override;
+  bool getTcpConnectionInfo(ArchSocket, TcpConnectionInfo &info) override;
   ArchNetAddress newAnyAddr(AddressFamily) override;
   ArchNetAddress copyAddr(ArchNetAddress) override;
   std::vector<ArchNetAddress> nameToAddr(const std::string &) override;

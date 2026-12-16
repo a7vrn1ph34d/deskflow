@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "arch/IArchNetwork.h"
 #include "io/IStream.h"
 #include "net/ISocket.h"
 
@@ -61,4 +62,20 @@ public:
   void *getEventTarget() const override;
 
   virtual bool isFatal() const = 0;
+
+  //! @name accessors
+  //@{
+
+  //! fork: kernel TCP counters for this socket (macOS only).
+  /*!
+  False when the platform or the socket does not support the query. For
+  SecureSocket this is still the underlying TCP socket, so TLS needs no
+  special case.
+  */
+  virtual bool getTcpConnectionInfo(IArchNetwork::TcpConnectionInfo &) const
+  {
+    return false;
+  }
+
+  //@}
 };
