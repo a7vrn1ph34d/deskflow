@@ -7,6 +7,7 @@
 #include "DBusMenuExporter.h"
 
 #include <QAction>
+#include <QActionEvent>
 #include <QActionGroup>
 #include <QDBusMetaType>
 #include <QDebug>
@@ -272,20 +273,37 @@ void DBusMenuExporter::installActionFilters(QMenu *menu)
 
 bool DBusMenuExporter::eventFilter(QObject *obj, QEvent *event)
 {
-  Q_UNUSED(obj)
-  if (event->type() == QEvent::ActionAdded || event->type() == QEvent::ActionRemoved ||
-      event->type() == QEvent::ActionChanged) {
-    scheduleUpdate();
-  } else if (event->type() == QEvent::DynamicPropertyChange &&
-             static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName().startsWith("x-")) {
-    scheduleUpdate();
+  switch (event->type()) {
+  case QEvent::ActionAdded:
+  case QEvent::ActionRemoved:
+    scheduleLayoutUpdate();
+    break;
+  case QEvent::ActionChanged:
+    // Text, enabled, visible, checked: the item's properties, not the menu's structure.
+    schedulePropertyUpdate(static_cast<QActionEvent *>(event)->action());
+    break;
+  case QEvent::DynamicPropertyChange:
+    if (static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName().startsWith("x-"))
+      schedulePropertyUpdate(qobject_cast<QAction *>(obj));
+    break;
+  default:
+    break;
   }
   return false; // never consume the event
 }
 
-void DBusMenuExporter::scheduleUpdate()
+void DBusMenuExporter::scheduleLayoutUpdate()
 {
+  m_layoutDirty = true;
   // 0 ms single shot: many changes in one event loop turn produce one signal.
+  m_timer->start();
+}
+
+void DBusMenuExporter::schedulePropertyUpdate(QAction *action)
+{
+  if (action == nullptr)
+    return;
+  m_changedActions.insert(action);
   m_timer->start();
 }
 
@@ -293,8 +311,54 @@ void DBusMenuExporter::flushUpdate()
 {
   installFilters(m_menu); // submenus added since the last pass
   installActionFilters(m_menu);
-  ++m_revision;
-  Q_EMIT LayoutUpdated(m_revision, 0);
+
+  // fork: property changes go out as ItemsPropertiesUpdated with only what changed, as
+  // libdbusmenu-qt does. GNOME Shell's AppIndicator extension, on LayoutUpdated, re-reads only
+  // "type" and "children-display" and keeps the other properties of items it already has, so
+  // a new label or x-deskflow-link-card sent as a layout update never reached the menu
+  // (2026-12-17: the latency card stood still while the menu was open).
+  QList<DBusMenuItem> updated;
+  QList<DBusMenuItemKeys> removed;
+  for (QAction *action : std::as_const(m_changedActions)) {
+    const int id = m_actionIds.value(action, 0);
+    if (id == 0)
+      continue; // never exported; a client gets it with the next layout
+    const QVariantMap now = propertiesForAction(action, {});
+    QVariantMap &before = m_exported[action];
+    DBusMenuItem changed;
+    changed.id = id;
+    DBusMenuItemKeys gone;
+    gone.id = id;
+    for (auto it = now.cbegin(); it != now.cend(); ++it) {
+      if (!before.contains(it.key()) || before.value(it.key()) != it.value())
+        changed.properties.insert(it.key(), it.value());
+    }
+    for (auto it = before.cbegin(); it != before.cend(); ++it) {
+      if (!now.contains(it.key()))
+        gone.properties.append(it.key());
+    }
+    // Clients read these two with the layout and may rebuild the item for them.
+    static const QStringList structural = {QStringLiteral("type"), QStringLiteral("children-display")};
+    for (const QString &key : structural) {
+      if (changed.properties.contains(key) || gone.properties.contains(key))
+        m_layoutDirty = true;
+    }
+    before = now;
+    if (!changed.properties.isEmpty())
+      updated.append(changed);
+    if (!gone.properties.isEmpty())
+      removed.append(gone);
+  }
+  m_changedActions.clear();
+
+  if (!updated.isEmpty() || !removed.isEmpty())
+    Q_EMIT ItemsPropertiesUpdated(updated, removed);
+
+  if (m_layoutDirty) {
+    m_layoutDirty = false;
+    ++m_revision;
+    Q_EMIT LayoutUpdated(m_revision, 0);
+  }
 }
 
 int DBusMenuExporter::idForAction(QAction *action)
@@ -306,6 +370,8 @@ int DBusMenuExporter::idForAction(QAction *action)
   const int id = m_nextId++;
   m_actionIds.insert(action, id);
   m_idActions.insert(id, action);
+  // What a client sees when it first reads this item; later changes are sent against it.
+  m_exported.insert(action, propertiesForAction(action, {}));
   connect(action, &QObject::destroyed, this, [this, action] { removeAction(action); });
   return id;
 }
@@ -315,6 +381,8 @@ void DBusMenuExporter::removeAction(QAction *action)
   const int id = m_actionIds.take(action);
   if (id != 0)
     m_idActions.remove(id);
+  m_exported.remove(action);
+  m_changedActions.remove(action);
 }
 
 QAction *DBusMenuExporter::actionForId(int id) const

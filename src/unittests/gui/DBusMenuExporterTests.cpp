@@ -37,13 +37,16 @@ private Q_SLOTS:
   void itemIntrospection();
   void layout();
   void clickedEvents();
-  void revisionUpdates();
+  void propertyUpdates();
+  void layoutUpdates();
+  void removedProperty();
   void aboutToShow();
   void hiddenSeparator();
   void vendorPropertyNoIcon();
   void noWatcher();
 
   void onLayoutUpdated(uint revision, int parent);
+  void onItemsPropertiesUpdated(const QDBusMessage &message);
 
 private:
   DBusMenuLayoutItem fetchLayout(int depth = -1, const QStringList &names = {});
@@ -54,6 +57,7 @@ private:
   QAction *m_start = nullptr;
   QAction *m_stop = nullptr;
   QList<QPair<uint, int>> m_updates;
+  QList<QPair<QList<DBusMenuItem>, QList<DBusMenuItemKeys>>> m_propUpdates;
 };
 
 void DBusMenuExporterTests::initTestCase()
@@ -79,6 +83,10 @@ void DBusMenuExporterTests::initTestCase()
   QDBusConnection::sessionBus().connect(
       m_service, QStringLiteral("/MenuBar"), QStringLiteral("com.canonical.dbusmenu"),
       QStringLiteral("LayoutUpdated"), this, SLOT(onLayoutUpdated(uint,int))
+  );
+  QDBusConnection::sessionBus().connect(
+      m_service, QStringLiteral("/MenuBar"), QStringLiteral("com.canonical.dbusmenu"),
+      QStringLiteral("ItemsPropertiesUpdated"), this, SLOT(onItemsPropertiesUpdated(QDBusMessage))
   );
 }
 
@@ -181,19 +189,77 @@ void DBusMenuExporterTests::clickedEvents()
   QCOMPARE(stopSpy.count(), 0);
 }
 
-void DBusMenuExporterTests::revisionUpdates()
+void DBusMenuExporterTests::propertyUpdates()
+{
+  const DBusMenuLayoutItem root = fetchLayout();
+  QVERIFY(!root.children.isEmpty());
+  const int startId = root.children.at(0).id;
+  QTest::qWait(10); // let any pending update go out first
+  m_updates.clear();
+  m_propUpdates.clear();
+
+  // A text change is sent as that one property, not as a new layout: GNOME Shell's AppIndicator
+  // extension keeps the label of an item it already has when only LayoutUpdated arrives.
+  m_start->setText(QStringLiteral("Changed"));
+  QTRY_COMPARE(m_propUpdates.size(), 1);
+  const QList<DBusMenuItem> updated = m_propUpdates.first().first;
+  QCOMPARE(updated.size(), 1);
+  QCOMPARE(updated.first().id, startId);
+  QCOMPARE(updated.first().properties.keys(), QStringList{QStringLiteral("label")});
+  QCOMPARE(updated.first().properties.value(QStringLiteral("label")).toString(), QStringLiteral("Changed"));
+  QVERIFY(m_propUpdates.first().second.isEmpty());
+  QTest::qWait(50);
+  QCOMPARE(m_propUpdates.size(), 1); // one change, one signal
+  QVERIFY(m_updates.isEmpty());      // and no layout update
+
+  m_start->setText(QStringLiteral("&Start"));
+  QTRY_COMPARE(m_propUpdates.size(), 2);
+  QCOMPARE(m_propUpdates.last().first.first().properties.value(QStringLiteral("label")).toString(),
+           QStringLiteral("_Start"));
+}
+
+void DBusMenuExporterTests::layoutUpdates()
 {
   QDBusInterface menu(m_service, QStringLiteral("/MenuBar"), QStringLiteral("com.canonical.dbusmenu"));
   const QDBusMessage reply = menu.call(QStringLiteral("GetLayout"), 0, 0, QStringList());
   QCOMPARE(reply.type(), QDBusMessage::ReplyMessage);
   const uint before = reply.arguments().at(0).toUInt();
-
+  QTest::qWait(10);
   m_updates.clear();
-  m_start->setText(QStringLiteral("Changed"));
-  QTRY_VERIFY(!m_updates.isEmpty());
-  QCOMPARE(m_updates.size(), 1); // coalesced into one signal
+
+  QAction *added = m_menu.addAction(QStringLiteral("Added"));
+  QTRY_COMPARE(m_updates.size(), 1);
   QCOMPARE(m_updates.last().second, 0);
   QVERIFY(m_updates.last().first > before);
+
+  m_menu.removeAction(added);
+  QTRY_COMPARE(m_updates.size(), 2);
+  delete added;
+}
+
+void DBusMenuExporterTests::removedProperty()
+{
+  const DBusMenuLayoutItem root = fetchLayout();
+  QVERIFY(root.children.size() >= 2);
+  const int stopId = root.children.at(1).id;
+  QTest::qWait(10);
+  m_propUpdates.clear();
+
+  // "enabled" is sent only when false, so enabling the item removes the property.
+  m_stop->setEnabled(true);
+  QTRY_COMPARE(m_propUpdates.size(), 1);
+  QVERIFY(m_propUpdates.first().first.isEmpty());
+  const QList<DBusMenuItemKeys> removed = m_propUpdates.first().second;
+  QCOMPARE(removed.size(), 1);
+  QCOMPARE(removed.first().id, stopId);
+  QCOMPARE(removed.first().properties, QStringList{QStringLiteral("enabled")});
+
+  m_stop->setEnabled(false);
+  QTRY_COMPARE(m_propUpdates.size(), 2);
+  const QList<DBusMenuItem> updated = m_propUpdates.last().first;
+  QCOMPARE(updated.size(), 1);
+  QVERIFY(updated.first().properties.contains(QStringLiteral("enabled")));
+  QVERIFY(!updated.first().properties.value(QStringLiteral("enabled")).toBool());
 }
 
 void DBusMenuExporterTests::aboutToShow()
@@ -235,10 +301,21 @@ void DBusMenuExporterTests::vendorPropertyNoIcon()
   QVERIFY(!props.contains(QStringLiteral("icon-name")));
   QCOMPARE(props.value(QStringLiteral("x-deskflow-link-card")).toString(), QStringLiteral("{\"v\":1}"));
 
-  // changing only the dynamic property publishes a new layout revision with the new value
-  const qsizetype before = m_updates.size();
+  // changing only the dynamic property sends that property alone, not a new layout
+  const int cardId = root.children.last().id;
+  QTest::qWait(10);
+  m_updates.clear();
+  m_propUpdates.clear();
   action->setProperty("x-deskflow-link-card", QStringLiteral("{\"v\":2}"));
-  QTRY_VERIFY(m_updates.size() > before);
+  QTRY_COMPARE(m_propUpdates.size(), 1);
+  const QList<DBusMenuItem> updated = m_propUpdates.first().first;
+  QCOMPARE(updated.size(), 1);
+  QCOMPARE(updated.first().id, cardId);
+  QCOMPARE(updated.first().properties.keys(), QStringList{QStringLiteral("x-deskflow-link-card")});
+  QCOMPARE(updated.first().properties.value(QStringLiteral("x-deskflow-link-card")).toString(),
+           QStringLiteral("{\"v\":2}"));
+  QTest::qWait(50);
+  QVERIFY(m_updates.isEmpty());
   root = fetchLayout();
   props = root.children.last().properties;
   QCOMPARE(props.value(QStringLiteral("x-deskflow-link-card")).toString(), QStringLiteral("{\"v\":2}"));
@@ -263,6 +340,15 @@ void DBusMenuExporterTests::noWatcher()
 void DBusMenuExporterTests::onLayoutUpdated(uint revision, int parent)
 {
   m_updates.append(qMakePair(revision, parent));
+}
+
+void DBusMenuExporterTests::onItemsPropertiesUpdated(const QDBusMessage &message)
+{
+  const QList<QVariant> args = message.arguments();
+  if (args.size() < 2)
+    return;
+  m_propUpdates.append(qMakePair(qdbus_cast<QList<DBusMenuItem>>(args.at(0)),
+                                 qdbus_cast<QList<DBusMenuItemKeys>>(args.at(1))));
 }
 
 QTEST_MAIN(DBusMenuExporterTests)

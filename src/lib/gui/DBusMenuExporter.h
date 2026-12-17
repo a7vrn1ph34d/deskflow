@@ -112,7 +112,8 @@ private:
   void installActionFilters(QMenu *menu);
 
   void installFilters(QMenu *menu);
-  void scheduleUpdate();
+  void scheduleLayoutUpdate();
+  void schedulePropertyUpdate(QAction *action);
   void flushUpdate();
   void removeAction(QAction *action);
   int idForAction(QAction *action);
@@ -129,6 +130,9 @@ private:
   int m_nextId = 1;
   uint m_revision = 0;
   QTimer *m_timer = nullptr;
+  bool m_layoutDirty = false;
+  QSet<QAction *> m_changedActions;
+  QHash<QAction *, QVariantMap> m_exported; // properties as last sent to clients
   QSet<QMenu *> m_filteredMenus;
 };
 
