@@ -468,6 +468,7 @@ void MainWindow::clearSettings()
   m_linkStatusServerRunning = false;
   m_linkStatusByClient.clear();
   m_linkHistory.clear();
+  m_linkResent.clear();
   refreshLinkStatusActions();
 
   m_saveOnExit = false;
@@ -924,9 +925,12 @@ void MainWindow::handleLinkStatus(const ::deskflow::LinkStatusLine &status)
   // No throttle here: the core already writes at most one line per client every 500 ms.
   // fork: a client gets the server's numbers (kOptionLinkDelay ...); its card appears with the first.
   m_linkStatusServerRunning = true;
-  m_linkStatusByClient.insert(QString::fromStdString(status.clientName), status);
+  const auto name = QString::fromStdString(status.clientName);
+  m_linkStatusByClient.insert(name, status);
   // fork: feed the 2-minute chart; the history keeps one worst-per-second bin.
-  m_linkHistory.add(QDateTime::currentMSecsSinceEpoch(), status.delayMs, status.level);
+  const auto now = QDateTime::currentMSecsSinceEpoch();
+  m_linkHistory.add(now, status.delayMs, status.level);
+  m_linkResent[name].add(now, status.retransTotal);
   refreshLinkStatusActions();
 }
 
@@ -967,15 +971,8 @@ void MainWindow::refreshLinkStatusActions()
 
   // fork: the caption names the latest event in the window: a disconnection or a stall.
   QString secondLine;
-  QString stallText;
   const auto gap = m_linkHistory.lastDisconnection(now);
   const qint64 stallAtMs = worst != nullptr ? worst->lastStallAtSec * 1000 : 0;
-  if (worst != nullptr && worst->lastStallAtSec > 0) {
-    stallText = tr("Last stall at %1, %2 s")
-                    .arg(timeText(stallAtMs), QString::number(worst->lastStallMs / 1000.0, 'f', 1));
-  } else {
-    stallText = tr("No stall since the server started");
-  }
   if (down && gap.has_value()) {
     secondLine = tr("Disconnected since %1").arg(timeText(gap->startMs));
   } else if (gap.has_value() && gap->endMs > stallAtMs) {
@@ -991,22 +988,50 @@ void MainWindow::refreshLinkStatusActions()
   const QString emptyText = server ? tr("No client connected") : tr("Not connected to the server");
 
   // fork: both the card and the plain menu line use these translated details.
+  const auto summary = ::deskflow::summarizeLinkLatency(bins);
   QStringList tipLines;
   if (worst != nullptr) {
     tipLines << QString::fromStdString(worst->clientName);
-    if (server) {
-      tipLines << tr("Round trip %1 ms (avg %2 ms), unsent %3 B, retransmits %4")
-                      .arg(worst->rttcur)
-                      .arg(worst->srtt)
-                      .arg(worst->unacked)
-                      .arg(worst->retransDelta);
+
+    if (summary.seconds > 0) {
+      tipLines << tr("Last 2 min: typical %1 ms, 95% under %2 ms, worst %3 ms")
+                       .arg(summary.typicalMs)
+                       .arg(summary.p95Ms)
+                       .arg(summary.worstMs);
     }
-    tipLines << stallText;
+
+    const auto stallSeconds = QString::number(worst->lastStallMs / 1000.0, 'f', 1);
+    if (summary.stalls > 0) {
+      tipLines << tr("Stalls in the last 2 min: %1 · last one %2, %3 s")
+                       .arg(summary.stalls)
+                       .arg(timeText(stallAtMs), stallSeconds);
+    } else if (worst->lastStallAtSec > 0) {
+      tipLines << tr("No stalls in the last 2 min · last one %1, %2 s").arg(timeText(stallAtMs), stallSeconds);
+    } else {
+      tipLines << (server ? tr("No stalls since the server started") : tr("No stalls"));
+    }
+
+    if (server) {
+      tipLines << tr("Packets resent in the last 2 min: %1")
+                       .arg(m_linkResent.value(QString::fromStdString(worst->clientName)).inWindow(now));
+    }
+
+    if (summary.disconnections > 0) {
+      tipLines << (summary.disconnections == 1 ? tr("Disconnected in the last 2 min: %1 time, %2 s")
+                                               : tr("Disconnected in the last 2 min: %1 times, %2 s"))
+                       .arg(summary.disconnections)
+                       .arg(summary.disconnectedSeconds);
+    }
+
+    if (server && worst->backlogMs > 0) {
+      const auto bytesText = worst->unacked < 1024
+                                 ? tr("%1 B").arg(worst->unacked)
+                                 : tr("%1 KB").arg(QString::number(worst->unacked / 1024.0, 'f', 1));
+      tipLines << tr("Waiting for a reply now: %1 for %2 ms").arg(bytesText).arg(worst->backlogMs);
+    }
   } else {
     tipLines << emptyText;
   }
-  tipLines << tr("Chart: worst delay of each second over the last 2 minutes, log scale; lines at 30 and 100 ms; "
-                 "red bands are stalls, grey bands are disconnections");
   const QString toolTip = tipLines.join(QLatin1Char('\n'));
 
 #ifdef Q_OS_MACOS
@@ -1262,11 +1287,13 @@ void MainWindow::coreProcessStateChanged(ProcessState state)
     m_linkStatusServerRunning = false;
     m_linkStatusByClient.clear();
     m_linkHistory.clear();
+    m_linkResent.clear();
     refreshLinkStatusActions();
   } else if (state == Started && m_coreProcess.mode() == CoreMode::Server) {
     m_linkStatusServerRunning = true;
     m_linkStatusByClient.clear();
     m_linkHistory.clear();
+    m_linkResent.clear();
 #ifdef Q_OS_MACOS
     if (m_linkChartTimer != nullptr) {
       m_linkChartTimer->start();
@@ -1277,6 +1304,7 @@ void MainWindow::coreProcessStateChanged(ProcessState state)
     m_linkStatusServerRunning = false;
     m_linkStatusByClient.clear();
     m_linkHistory.clear();
+    m_linkResent.clear();
 #ifdef Q_OS_MACOS
     if (m_linkChartTimer != nullptr) {
       m_linkChartTimer->stop();

@@ -2343,6 +2343,7 @@ void Server::sampleLinkLatency()
     line.unacked = sample.unacked;
     line.backlogMs = result.backlogMs;
     line.retransDelta = result.retransDelta;
+    line.retransTotal = sample.retrans;
     line.lastStallAtSec = result.lastStallAtSec;
     line.lastStallMs = result.lastStallMs;
 

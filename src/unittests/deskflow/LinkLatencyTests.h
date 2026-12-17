@@ -21,6 +21,11 @@ private Q_SLOTS:
   void retransmits_countedOverLastSecond();
   void statusLine_roundTripWithSpacedName();
   void statusLine_rejectsOtherLines();
+  void summary_percentilesIgnoreEmptyAndDisconnected();
+  void summary_countsStallRunsAndDisconnections();
+  void summary_emptyHasNoSeconds();
+  void counterWindow_sumsIncrementsAndHandlesReset();
+  void statusLine_retransTotalRoundTripAndOldFormat();
   void history_sameSecondTakesMax();
   void history_twoSecondRepeatsConnect();
   void history_fiveSecondGapHoldsWhileUp();

@@ -10,7 +10,9 @@
 
 #include <QString>
 
+using deskflow::LinkCounterWindow;
 using deskflow::LinkLatency;
+using deskflow::LinkLatencyBin;
 using deskflow::LinkLatencyLevel;
 using deskflow::LinkLatencySample;
 using deskflow::LinkStatusLine;
@@ -332,6 +334,99 @@ void LinkLatencyTests::history_clearEmptiesChart()
   for (const auto &bin : bins) {
     QCOMPARE(bin.delayMs, -1);
   }
+}
+
+void LinkLatencyTests::summary_percentilesIgnoreEmptyAndDisconnected()
+{
+  std::vector<LinkLatencyBin> bins(25);
+  for (int i = 0; i < 20; ++i) {
+    bins[i].delayMs = i + 1;
+    bins[i].level = LinkLatencyLevel::Ok;
+  }
+  bins[20].delayMs = 1000;
+  bins[20].level = LinkLatencyLevel::Stall;
+  bins[21].delayMs = -1; // no data this second
+  bins[22].delayMs = 99; // stale value on a disconnected second
+  bins[22].disconnected = true;
+  bins[23].delayMs = -1;
+  bins[24].delayMs = -1;
+
+  const auto summary = deskflow::summarizeLinkLatency(bins);
+  QCOMPARE(summary.seconds, 21);
+  QCOMPARE(static_cast<int>(summary.typicalMs), 11); // ceil(0.5 * 21) = 11th of 1..20,1000
+  QCOMPARE(static_cast<int>(summary.p95Ms), 20);    // ceil(0.95 * 21) = 20th
+  QCOMPARE(static_cast<int>(summary.worstMs), 1000);
+}
+
+void LinkLatencyTests::summary_countsStallRunsAndDisconnections()
+{
+  std::vector<LinkLatencyBin> bins(12);
+  const int stallSeconds[] = {0, 1, 4, 5, 6}; // two runs, split by an Ok second and an empty second
+  for (int i : stallSeconds) {
+    bins[i].delayMs = 150;
+    bins[i].level = LinkLatencyLevel::Stall;
+  }
+  bins[2].delayMs = 8;
+  bins[2].level = LinkLatencyLevel::Ok;
+  bins[7].disconnected = true;
+  bins[8].disconnected = true;
+  bins[9].disconnected = true;
+
+  const auto summary = deskflow::summarizeLinkLatency(bins);
+  QCOMPARE(summary.seconds, 6);
+  QCOMPARE(summary.stalls, 2);
+  QCOMPARE(summary.disconnections, 1);
+  QCOMPARE(summary.disconnectedSeconds, 3);
+}
+
+void LinkLatencyTests::summary_emptyHasNoSeconds()
+{
+  const std::vector<LinkLatencyBin> bins(LinkLatencyHistory::kSeconds);
+  const auto summary = deskflow::summarizeLinkLatency(bins);
+  QCOMPARE(summary.seconds, 0);
+  QCOMPARE(summary.typicalMs, 0);
+  QCOMPARE(summary.stalls, 0);
+  QCOMPARE(summary.disconnections, 0);
+  QCOMPARE(summary.disconnectedSeconds, 0);
+}
+
+void LinkLatencyTests::counterWindow_sumsIncrementsAndHandlesReset()
+{
+  LinkCounterWindow window;
+  window.add(0, 10);    // first value: no increment
+  window.add(1000, 12); // +2
+  window.add(2000, 12); // +0
+  window.add(3000, 15); // +3
+  window.add(4000, 3);  // reconnect: the counter restarted
+  window.add(5000, 4);  // +1
+
+  QCOMPARE(window.inWindow(5000), static_cast<uint64_t>(6));
+  QCOMPARE(window.inWindow(124000), static_cast<uint64_t>(1)); // the +2 and +3 aged out
+  QCOMPARE(window.inWindow(126000), static_cast<uint64_t>(0));
+
+  window.clear();
+  QCOMPARE(window.inWindow(5000), static_cast<uint64_t>(0));
+}
+
+void LinkLatencyTests::statusLine_retransTotalRoundTripAndOldFormat()
+{
+  LinkStatusLine line;
+  line.clientName = "intel-macbook-pro";
+  line.delayMs = 6;
+  line.retransTotal = 1234567890ULL;
+
+  const auto text = deskflow::formatLinkStatusLine(line);
+  QVERIFY(text.find("retrans_total=1234567890") != std::string::npos);
+  const auto parsed = deskflow::parseLinkStatusLine(text);
+  QVERIFY(parsed.has_value());
+  QCOMPARE(parsed->retransTotal, line.retransTotal);
+
+  // An older core does not send the key; parsing still succeeds with a zero counter.
+  const auto old = deskflow::parseLinkStatusLine(
+      "DESKFLOW_LINK name=old delay=6 level=ok rtt=6 srtt=6 unacked=0 backlog=0 retrans=1 last_stall_at=0 "
+      "last_stall_ms=0");
+  QVERIFY(old.has_value());
+  QCOMPARE(old->retransTotal, static_cast<uint64_t>(0));
 }
 
 QTEST_MAIN(LinkLatencyTests)

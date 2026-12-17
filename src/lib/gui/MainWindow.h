@@ -265,6 +265,7 @@ private:
   bool m_linkStatusServerRunning = false;
   QHash<QString, ::deskflow::LinkStatusLine> m_linkStatusByClient;
   ::deskflow::LinkLatencyHistory m_linkHistory;
+  QHash<QString, ::deskflow::LinkCounterWindow> m_linkResent;
   QTimer *m_linkChartTimer = nullptr;
 #ifdef Q_OS_MACOS
   std::unique_ptr<deskflow::gui::LinkLatencyCard> m_linkCard;

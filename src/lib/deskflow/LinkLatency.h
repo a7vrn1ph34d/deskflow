@@ -259,6 +259,124 @@ private:
   int64_t m_lastMs = 0;
 };
 
+//! Statistics over the 2-minute window; empty and disconnected seconds are skipped.
+struct LinkLatencySummary
+{
+  int seconds = 0;          //!< seconds with data
+  int64_t typicalMs = 0;    //!< median
+  int64_t p95Ms = 0;
+  int64_t worstMs = 0;
+  int stalls = 0;           //!< runs of Stall-level seconds
+  int disconnections = 0;   //!< runs of disconnected seconds
+  int disconnectedSeconds = 0;
+};
+
+//! Pure summary of one second-per-bin window (nearest-rank percentiles).
+inline LinkLatencySummary summarizeLinkLatency(const std::vector<LinkLatencyBin> &bins)
+{
+  LinkLatencySummary summary;
+  std::vector<int64_t> delays;
+  delays.reserve(bins.size());
+  bool inStall = false;
+  bool inDisconnection = false;
+  for (const auto &bin : bins) {
+    if (bin.disconnected) {
+      if (!inDisconnection) {
+        ++summary.disconnections;
+        inDisconnection = true;
+      }
+      ++summary.disconnectedSeconds;
+      inStall = false;
+      continue;
+    }
+    inDisconnection = false;
+    if (bin.delayMs < 0) {
+      inStall = false;
+      continue;
+    }
+    delays.push_back(bin.delayMs);
+    const bool stalled = bin.level == LinkLatencyLevel::Stall;
+    if (stalled && !inStall) {
+      ++summary.stalls;
+    }
+    inStall = stalled;
+  }
+
+  summary.seconds = static_cast<int>(delays.size());
+  if (summary.seconds == 0) {
+    return summary;
+  }
+  std::sort(delays.begin(), delays.end());
+  // Nearest rank: ceil(p * n) with p = numerator / denominator, 1-based.
+  const auto rank = [&](int numerator, int denominator) {
+    const auto index =
+        static_cast<size_t>((static_cast<int64_t>(numerator) * summary.seconds + denominator - 1) / denominator) - 1;
+    return delays[index];
+  };
+  summary.typicalMs = rank(1, 2);
+  summary.p95Ms = rank(95, 100);
+  summary.worstMs = delays.back();
+  return summary;
+}
+
+//! Packets resent within the last kSeconds, from a cumulative counter that restarts on reconnect.
+class LinkCounterWindow
+{
+public:
+  void add(int64_t nowMs, uint64_t total)
+  {
+    if (!m_hasLast) {
+      m_hasLast = true;
+      m_lastTotal = total;
+      return;
+    }
+    const uint64_t increment = total >= m_lastTotal ? total - m_lastTotal : 0;
+    m_lastTotal = total;
+    if (increment > 0) {
+      m_increments.push_back(Entry{nowMs, increment});
+    }
+    prune(nowMs);
+  }
+
+  uint64_t inWindow(int64_t nowMs) const
+  {
+    const int64_t cutoff = nowMs - static_cast<int64_t>(LinkLatencyHistory::kSeconds) * 1000;
+    uint64_t sum = 0;
+    for (const auto &entry : m_increments) {
+      if (entry.timeMs >= cutoff) {
+        sum += entry.value;
+      }
+    }
+    return sum;
+  }
+
+  void clear()
+  {
+    m_increments.clear();
+    m_hasLast = false;
+    m_lastTotal = 0;
+  }
+
+private:
+  struct Entry
+  {
+    int64_t timeMs;
+    uint64_t value;
+  };
+
+  void prune(int64_t nowMs)
+  {
+    const int64_t cutoff = nowMs - static_cast<int64_t>(LinkLatencyHistory::kSeconds) * 1000;
+    while (!m_increments.empty() && m_increments.front().timeMs < cutoff) {
+      m_increments.pop_front();
+    }
+  }
+
+  std::deque<Entry> m_increments;
+  bool m_hasLast = false;
+  uint64_t m_lastTotal = 0;
+};
+
 //! Parsed form of the DESKFLOW_LINK state line.
 struct LinkStatusLine
 {
@@ -270,6 +388,7 @@ struct LinkStatusLine
   int64_t unacked = 0;
   int64_t backlogMs = 0;
   int64_t retransDelta = 0;
+  uint64_t retransTotal = 0;
   int64_t lastStallAtSec = 0;
   int64_t lastStallMs = 0;
 };
@@ -373,7 +492,8 @@ inline std::string formatLinkStatusLine(const LinkStatusLine &line)
          " srtt=" + std::to_string(line.srtt) + " unacked=" + std::to_string(line.unacked) +
          " backlog=" + std::to_string(line.backlogMs) + " retrans=" + std::to_string(line.retransDelta) +
          " last_stall_at=" + std::to_string(line.lastStallAtSec) +
-         " last_stall_ms=" + std::to_string(line.lastStallMs);
+         " last_stall_ms=" + std::to_string(line.lastStallMs) +
+         " retrans_total=" + std::to_string(line.retransTotal);
 }
 
 //! fork: the server sends each client its own status over the options channel (kOptionLink*).
@@ -476,6 +596,12 @@ inline std::optional<LinkStatusLine> parseLinkStatusLine(const std::string &line
         if (!parseLinkInt(value, out.retransDelta)) {
           return std::nullopt;
         }
+      } else if (key == "retrans_total") {
+        int64_t parsed = 0;
+        if (!parseLinkInt(value, parsed)) {
+          return std::nullopt;
+        }
+        out.retransTotal = static_cast<uint64_t>(parsed);
       } else if (key == "last_stall_at") {
         if (!parseLinkInt(value, out.lastStallAtSec)) {
           return std::nullopt;
