@@ -6,9 +6,13 @@
 
 #pragma once
 
+#include "deskflow/OptionTypes.h"
+
 #include <algorithm>
 #include <charconv>
+#include <climits>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <optional>
 #include <string>
@@ -95,18 +99,27 @@ private:
 //! One second of the chart: the worst delay seen in that second, or -1 when there is no data.
 struct LinkLatencyBin
 {
-  int64_t delayMs = -1;
+  int64_t delayMs = -1; //!< -1: nothing to draw this second (no data, or disconnected)
   LinkLatencyLevel level = LinkLatencyLevel::Ok;
+  bool disconnected = false; //!< fork: the link was down during this second (no client / not connected)
 };
 
 //! The last kSeconds seconds of delay, for the tray chart. Pure, no clock of its own.
-//! One sample is kept per second; gaps shorter than kHoldMs are bridged so the core's
-//! "unchanged value every 2 s" reports still draw as a continuous bar.
+//! One sample is kept per second (the worst). While the link is up, a second without a
+//! sample repeats the one before it: the core reports only changes (and an unchanged value
+//! every 2 s), and on an idle link its reports can be further apart, so a missing sample
+//! means "unchanged", never "gone". Only a disconnect() breaks the line: the seconds from
+//! it to the next add() come out as disconnected bins.
 class LinkLatencyHistory
 {
 public:
   static constexpr int kSeconds = 120;
-  static constexpr int64_t kHoldMs = 2500; // the core repeats an unchanged value every 2 s
+
+  struct Disconnection
+  {
+    int64_t startMs = 0;
+    int64_t endMs = -1; //!< -1 while still disconnected
+  };
 
   void add(int64_t nowMs, int64_t delayMs, LinkLatencyLevel level)
   {
@@ -116,31 +129,61 @@ public:
     }
     m_lastMs = nowMs;
     m_hasLast = true;
+    if (isDisconnected()) {
+      m_gaps.back().endMs = nowMs; // a sample means the link is back
+    }
 
     const int64_t second = nowMs / 1000;
     if (!m_entries.empty() && m_entries.back().second == second) {
-      // Same second: keep the worst delay, and the level that came with it; the time is the
-      // newest sample's, so the gap to the next second is measured from the latest report.
-      m_entries.back().timeMs = nowMs;
+      // Same second: keep the worst delay, and the level that came with it.
       if (delayMs > m_entries.back().delayMs) {
         m_entries.back().delayMs = delayMs;
         m_entries.back().level = level;
       }
     } else {
-      m_entries.push_back(Entry{second, nowMs, delayMs, level});
+      m_entries.push_back(Entry{second, delayMs, level});
     }
+    prune(second);
+  }
 
-    // Bounded memory: one entry per second, and only what the window can reach.
-    // One extra second before the window is needed to fill its first bin.
-    const int64_t oldest = second - kSeconds;
-    while (!m_entries.empty() && m_entries.front().second < oldest) {
-      m_entries.pop_front();
+  //! fork: the link went down at \p nowMs. Seconds from here to the next add() are disconnected.
+  void disconnect(int64_t nowMs)
+  {
+    if (m_hasLast && nowMs < m_lastMs) {
+      clear();
     }
+    if (isDisconnected()) {
+      return;
+    }
+    m_lastMs = nowMs;
+    m_hasLast = true;
+    m_gaps.push_back(Disconnection{nowMs, -1});
+    prune(nowMs / 1000);
+  }
+
+  bool isDisconnected() const
+  {
+    return !m_gaps.empty() && m_gaps.back().endMs < 0;
+  }
+
+  //! The latest disconnection that still overlaps the window ending at \p nowMs, if any.
+  std::optional<Disconnection> lastDisconnection(int64_t nowMs) const
+  {
+    if (m_gaps.empty()) {
+      return std::nullopt;
+    }
+    const Disconnection &gap = m_gaps.back();
+    const int64_t windowStartMs = (nowMs / 1000 - kSeconds + 1) * 1000;
+    if (gap.endMs >= 0 && gap.endMs <= windowStartMs) {
+      return std::nullopt;
+    }
+    return gap;
   }
 
   void clear()
   {
     m_entries.clear();
+    m_gaps.clear();
     m_hasLast = false;
     m_lastMs = 0;
   }
@@ -159,23 +202,20 @@ public:
         ++next;
       }
       if (next < m_entries.size() && m_entries[next].second == second) {
-        out[i].delayMs = m_entries[next].delayMs;
+        out[i].delayMs = m_entries[next].delayMs; // a sample wins, even in a second the link also dropped
         out[i].level = m_entries[next].level;
         continue;
       }
-
-      // No sample in this second: bridge it only when the surrounding samples
-      // are close enough (or, for the tail, when nowMs is close to the last one).
+      if (downDuring(second, nowMs)) {
+        out[i].disconnected = true;
+        continue;
+      }
       if (next == 0) {
         continue; // before the first sample
       }
-      const Entry &prev = m_entries[next - 1];
-      const bool hasNext = next < m_entries.size();
-      const int64_t gap = hasNext ? m_entries[next].timeMs - prev.timeMs : second * 1000 - prev.timeMs;
-      if (gap <= kHoldMs) {
-        out[i].delayMs = prev.delayMs;
-        out[i].level = prev.level;
-      }
+      // Up and no sample: the last report still holds (see the class comment).
+      out[i].delayMs = m_entries[next - 1].delayMs;
+      out[i].level = m_entries[next - 1].level;
     }
     return out;
   }
@@ -184,12 +224,37 @@ private:
   struct Entry
   {
     int64_t second;
-    int64_t timeMs;
     int64_t delayMs;
     LinkLatencyLevel level;
   };
 
+  bool downDuring(int64_t second, int64_t nowMs) const
+  {
+    const int64_t from = second * 1000;
+    const int64_t to = from + 1000;
+    for (const auto &gap : m_gaps) {
+      const int64_t end = gap.endMs < 0 ? nowMs + 1 : gap.endMs;
+      if (gap.startMs < to && end > from) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void prune(int64_t second)
+  {
+    // Bounded memory: only what the window can reach.
+    const int64_t oldest = second - kSeconds;
+    while (!m_entries.empty() && m_entries.front().second < oldest) {
+      m_entries.pop_front();
+    }
+    while (!m_gaps.empty() && m_gaps.front().endMs >= 0 && m_gaps.front().endMs / 1000 < oldest) {
+      m_gaps.pop_front();
+    }
+  }
+
   std::deque<Entry> m_entries;
+  std::deque<Disconnection> m_gaps;
   bool m_hasLast = false;
   int64_t m_lastMs = 0;
 };
@@ -309,6 +374,52 @@ inline std::string formatLinkStatusLine(const LinkStatusLine &line)
          " backlog=" + std::to_string(line.backlogMs) + " retrans=" + std::to_string(line.retransDelta) +
          " last_stall_at=" + std::to_string(line.lastStallAtSec) +
          " last_stall_ms=" + std::to_string(line.lastStallMs);
+}
+
+//! fork: the server sends each client its own status over the options channel (kOptionLink*).
+inline OptionsList linkStatusOptions(const LinkStatusLine &line)
+{
+  const auto u32 = [](int64_t value) {
+    return static_cast<uint32_t>(std::clamp<int64_t>(value, 0, static_cast<int64_t>(UINT32_MAX)));
+  };
+  return {kOptionLinkDelay,   u32(line.delayMs),        kOptionLinkLevel,   static_cast<uint32_t>(line.level),
+          kOptionLinkStallAt, u32(line.lastStallAtSec), kOptionLinkStallMs, u32(line.lastStallMs)};
+}
+
+//! The client side of linkStatusOptions(): nullopt when \p options carry no delay.
+inline std::optional<LinkStatusLine> linkStatusFromOptions(const OptionsList &options, const std::string &name)
+{
+  if (options.size() % 2 != 0) {
+    return std::nullopt;
+  }
+  LinkStatusLine line;
+  line.clientName = name;
+  bool hasDelay = false;
+  for (size_t i = 0; i + 1 < options.size(); i += 2) {
+    const uint32_t value = options[i + 1];
+    if (options[i] == kOptionLinkDelay) {
+      line.delayMs = value;
+      hasDelay = true;
+    } else if (options[i] == kOptionLinkLevel) {
+      line.level = value <= static_cast<uint32_t>(LinkLatencyLevel::Stall) ? static_cast<LinkLatencyLevel>(value)
+                                                                           : LinkLatencyLevel::Ok;
+    } else if (options[i] == kOptionLinkStallAt) {
+      line.lastStallAtSec = value;
+    } else if (options[i] == kOptionLinkStallMs) {
+      line.lastStallMs = value;
+    }
+  }
+  if (!hasDelay) {
+    return std::nullopt;
+  }
+  return line;
+}
+
+//! fork: DESKFLOW_LINK lines go to stdout only for the GUI that started the core (it sets this).
+inline bool linkStatusLinesWanted()
+{
+  static const bool wanted = std::getenv("DESKFLOW_GUI_LINK") != nullptr;
+  return wanted;
 }
 
 inline std::optional<LinkStatusLine> parseLinkStatusLine(const std::string &line)

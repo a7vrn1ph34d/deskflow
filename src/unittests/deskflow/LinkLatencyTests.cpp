@@ -201,7 +201,7 @@ void LinkLatencyTests::history_twoSecondRepeatsConnect()
   QCOMPARE(bins[binIndex(now, 195000)].delayMs, 7); // one second after the last sample
 }
 
-void LinkLatencyTests::history_fiveSecondGapIsEmpty()
+void LinkLatencyTests::history_fiveSecondGapHoldsWhileUp()
 {
   const int64_t now = 196000;
   LinkLatencyHistory history;
@@ -211,7 +211,9 @@ void LinkLatencyTests::history_fiveSecondGapIsEmpty()
   const auto bins = history.bins(now);
   QCOMPARE(bins[binIndex(now, 190000)].delayMs, 7);
   for (int64_t second = 191; second <= 194; ++second) {
-    QCOMPARE(bins[binIndex(now, second * 1000)].delayMs, -1); // a 5 s gap is too long to bridge
+    // an idle link reports rarely; no report means unchanged, not gone
+    QCOMPARE(bins[binIndex(now, second * 1000)].delayMs, 7);
+    QVERIFY(!bins[binIndex(now, second * 1000)].disconnected);
   }
   QCOMPARE(bins[binIndex(now, 195000)].delayMs, 9);
   QCOMPARE(bins[binIndex(now, 196000)].delayMs, 9);
@@ -233,17 +235,78 @@ void LinkLatencyTests::history_oldSamplesFallOutOfWindow()
   QCOMPARE(bins[binIndex(now, 300000)].delayMs, 8);
 }
 
-void LinkLatencyTests::history_tailGoesEmptyAfterThreeSeconds()
+void LinkLatencyTests::history_tailHoldsWhileUp()
 {
   const int64_t now = 203000;
   LinkLatencyHistory history;
   history.add(200000, 7, LinkLatencyLevel::Ok);
 
   const auto bins = history.bins(now);
-  QCOMPARE(bins[binIndex(now, 200000)].delayMs, 7);
-  QCOMPARE(bins[binIndex(now, 201000)].delayMs, 7);
-  QCOMPARE(bins[binIndex(now, 202000)].delayMs, 7);
-  QCOMPARE(bins[binIndex(now, 203000)].delayMs, -1); // 3 s without a sample: the tail is empty
+  for (int64_t second = 200; second <= 203; ++second) {
+    QCOMPARE(bins[binIndex(now, second * 1000)].delayMs, 7);
+  }
+  QVERIFY(!history.isDisconnected());
+}
+
+void LinkLatencyTests::history_disconnectBreaksLine()
+{
+  const int64_t now = 197000;
+  LinkLatencyHistory history;
+  history.add(190000, 7, LinkLatencyLevel::Ok);
+  history.disconnect(192500);
+  QVERIFY(history.isDisconnected());
+  history.add(196200, 9, LinkLatencyLevel::Ok); // back
+  QVERIFY(!history.isDisconnected());
+
+  const auto bins = history.bins(now);
+  QCOMPARE(bins[binIndex(now, 190000)].delayMs, 7);
+  QCOMPARE(bins[binIndex(now, 191000)].delayMs, 7);
+  for (int64_t second = 192; second <= 195; ++second) {
+    const auto &bin = bins[binIndex(now, second * 1000)];
+    QVERIFY(bin.disconnected);
+    QCOMPARE(bin.delayMs, -1);
+  }
+  QCOMPARE(bins[binIndex(now, 196000)].delayMs, 9); // the sample wins in the second the link came back
+  QVERIFY(!bins[binIndex(now, 196000)].disconnected);
+  QCOMPARE(bins[binIndex(now, 197000)].delayMs, 9);
+
+  const auto gap = history.lastDisconnection(now);
+  QVERIFY(gap.has_value());
+  QCOMPARE(gap->startMs, 192500);
+  QCOMPARE(gap->endMs, 196200);
+}
+
+void LinkLatencyTests::history_disconnectedTailGrows()
+{
+  const int64_t now = 195000;
+  LinkLatencyHistory history;
+  history.add(190000, 7, LinkLatencyLevel::Ok);
+  history.disconnect(191500);
+  history.disconnect(193000); // already down: no second gap
+
+  const auto bins = history.bins(now);
+  QCOMPARE(bins[binIndex(now, 190000)].delayMs, 7);
+  for (int64_t second = 191; second <= 195; ++second) {
+    QVERIFY(bins[binIndex(now, second * 1000)].disconnected);
+  }
+  const auto gap = history.lastDisconnection(now);
+  QVERIFY(gap.has_value());
+  QCOMPARE(gap->startMs, 191500);
+  QCOMPARE(gap->endMs, -1);
+}
+
+void LinkLatencyTests::history_oldDisconnectionLeavesWindow()
+{
+  const int64_t now = 300000;
+  LinkLatencyHistory history;
+  history.disconnect(100000);
+  history.add(101000, 7, LinkLatencyLevel::Ok);
+  history.add(299000, 8, LinkLatencyLevel::Ok);
+
+  QVERIFY(!history.lastDisconnection(now).has_value());
+  for (const auto &bin : history.bins(now)) {
+    QVERIFY(!bin.disconnected);
+  }
 }
 
 void LinkLatencyTests::history_timeReversalClears()
@@ -254,7 +317,7 @@ void LinkLatencyTests::history_timeReversalClears()
   history.add(190000, 99, LinkLatencyLevel::Stall); // time went backwards
 
   const auto bins = history.bins(now);
-  QCOMPARE(bins[binIndex(now, 200000)].delayMs, -1); // the earlier sample is gone
+  QCOMPARE(bins[binIndex(now, 200000)].delayMs, 99); // the 7 is gone; the new sample holds up to now
   QCOMPARE(bins[binIndex(now, 190000)].delayMs, 99);
   QCOMPARE(static_cast<int>(bins[binIndex(now, 190000)].level), static_cast<int>(LinkLatencyLevel::Stall));
 }

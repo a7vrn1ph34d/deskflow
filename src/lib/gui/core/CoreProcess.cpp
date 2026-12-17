@@ -26,6 +26,7 @@
 #include <QFile>
 #include <QMetaEnum>
 #include <QMutexLocker>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
 
 namespace deskflow::gui {
@@ -232,6 +233,12 @@ void CoreProcess::startForegroundProcess(const QStringList &args)
     prctl(PR_SET_PDEATHSIG, SIGTERM);
   });
 #endif
+
+  // fork: ask the core for its DESKFLOW_LINK lines (tray latency card); a core started
+  // elsewhere (a terminal, the login-screen service) keeps them out of its output.
+  auto environment = QProcessEnvironment::systemEnvironment();
+  environment.insert(QStringLiteral("DESKFLOW_GUI_LINK"), QStringLiteral("1"));
+  m_process->setProcessEnvironment(environment);
 
   m_process->start(m_appPath, args);
 

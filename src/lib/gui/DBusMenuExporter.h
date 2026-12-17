@@ -109,6 +109,7 @@ Q_SIGNALS:
 
 private:
   bool eventFilter(QObject *obj, QEvent *event) override;
+  void installActionFilters(QMenu *menu);
 
   void installFilters(QMenu *menu);
   void scheduleUpdate();

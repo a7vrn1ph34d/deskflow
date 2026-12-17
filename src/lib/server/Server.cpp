@@ -2350,9 +2350,13 @@ void Server::sampleLinkLatency()
     const bool changed = text != state.lastLine;
     const auto interval = changed ? 500 : 2000;
     if (state.lastLine.empty() || now - state.lastPrintMs >= interval) {
-      // Deliberately not CLOG: this is machine-readable UI data, not a log line.
-      std::printf("%s\n", text.c_str());
-      std::fflush(stdout);
+      if (deskflow::linkStatusLinesWanted()) {
+        // Deliberately not CLOG: this is machine-readable UI data, not a log line.
+        std::printf("%s\n", text.c_str());
+        std::fflush(stdout);
+      }
+      // The client draws the same card from the server's numbers (old clients ignore the options).
+      client->setOptions(deskflow::linkStatusOptions(line));
       state.lastLine = text;
       state.lastPrintMs = now;
     }

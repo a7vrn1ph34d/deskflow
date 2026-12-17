@@ -23,9 +23,12 @@ private Q_SLOTS:
   void statusLine_rejectsOtherLines();
   void history_sameSecondTakesMax();
   void history_twoSecondRepeatsConnect();
-  void history_fiveSecondGapIsEmpty();
+  void history_fiveSecondGapHoldsWhileUp();
   void history_oldSamplesFallOutOfWindow();
-  void history_tailGoesEmptyAfterThreeSeconds();
+  void history_tailHoldsWhileUp();
+  void history_disconnectBreaksLine();
+  void history_disconnectedTailGrows();
+  void history_oldDisconnectionLeavesWindow();
   void history_timeReversalClears();
   void history_clearEmptiesChart();
 };

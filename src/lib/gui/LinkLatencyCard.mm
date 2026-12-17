@@ -155,7 +155,7 @@ NSColor *deskflowSeriesColor()
   };
   [state.title.toUpper().toNSString() drawAtPoint:NSMakePoint(left, topFor(titleFont)) withAttributes:titleAttrs];
 
-  if (state.hasClient) {
+  if (state.hasValue) {
     NSDictionary *valueAttrs = @{NSFontAttributeName : valueFont, NSForegroundColorAttributeName : [NSColor labelColor]};
     NSDictionary *unitAttrs = @{NSFontAttributeName : unitFont, NSForegroundColorAttributeName : [NSColor secondaryLabelColor]};
     NSString *unit = @" ms";
@@ -191,7 +191,7 @@ NSColor *deskflowSeriesColor()
   NSColor *guideColor = [[NSColor labelColor] colorWithAlphaComponent:0.10];
   NSDictionary *guideAttrs = @{NSFontAttributeName : guideFont, NSForegroundColorAttributeName : [NSColor tertiaryLabelColor]};
   for (const int64_t reference : {int64_t(30), int64_t(100)}) {
-    if (!state.hasClient) {
+    if (!state.emptyText.isEmpty()) {
       break;
     }
     const CGFloat y = std::round(yFor(reference) * scale) / scale + hairline / 2;
@@ -213,9 +213,9 @@ NSColor *deskflowSeriesColor()
   };
   const CGFloat captionTop = chartBottom + 4;
 
-  if (!state.hasClient) {
+  if (!state.emptyText.isEmpty()) {
     NSDictionary *centred = @{NSFontAttributeName : smallFont, NSForegroundColorAttributeName : [NSColor tertiaryLabelColor]};
-    NSString *text = state.noClientText.toNSString();
+    NSString *text = state.emptyText.toNSString();
     const NSSize size = [text sizeWithAttributes:centred];
     [text drawAtPoint:NSMakePoint(chartX + (chartWidth - size.width) / 2, chartTop + (chartHeight - size.height) / 2)
         withAttributes:centred];
@@ -230,6 +230,24 @@ NSColor *deskflowSeriesColor()
     const int offset = kChartSeconds - count;
     const auto xFor = [&](int i) { return chartX + step * (offset + i); };
 
+    // Disconnected seconds: a full-height grey band and no line; the caption names it.
+    // Consecutive seconds merge into one band (no seams between the per-second rectangles).
+    [[[NSColor labelColor] colorWithAlphaComponent:0.12] setFill];
+    for (int i = 0; i < count;) {
+      if (!state.bins[static_cast<size_t>(i)].disconnected) {
+        ++i;
+        continue;
+      }
+      const int first = i;
+      while (i < count && state.bins[static_cast<size_t>(i)].disconnected) {
+        ++i;
+      }
+      const CGFloat half = std::max<CGFloat>(step / 2, 1.5);
+      const CGFloat x0 = std::max(chartX, xFor(first) - half);
+      const CGFloat x1 = std::min(chartRight, xFor(i - 1) + half);
+      NSRectFill(NSMakeRect(x0, chartTop, x1 - x0, chartHeight));
+    }
+
     // Stalls (> 100 ms): a faint red band behind the line, like PingPlotter and Ping Graph mark loss.
     [[[NSColor systemRedColor] colorWithAlphaComponent:0.22] setFill];
     for (int i = 0; i < count; ++i) {
@@ -242,7 +260,7 @@ NSColor *deskflowSeriesColor()
       }
     }
 
-    // One path per run of seconds with data; a gap (no samples) breaks the line.
+    // One path per run of seconds with data; only a disconnection (or the start) breaks the line.
     NSColor *series = deskflowSeriesColor();
     NSGradient *fill = [[NSGradient alloc] initWithStartingColor:[series colorWithAlphaComponent:0.40]
                                                      endingColor:[series colorWithAlphaComponent:0.10]];

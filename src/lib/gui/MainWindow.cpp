@@ -41,6 +41,9 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QFileDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMenu>
@@ -825,12 +828,20 @@ void MainWindow::setupTrayIcon()
   trayMenu->insertSeparator(m_actionTrayQuit);
   m_trayIcon->setContextMenu(trayMenu);
 
-#ifdef Q_OS_MACOS
-  // fork: the platform menu exists only after setContextMenu(); the card re-attaches on every menu sync
-  m_linkCard = std::make_unique<deskflow::gui::LinkLatencyCard>(trayMenu, m_actionLinkLatency);
+  // fork: the chart moves on every second, also when no new numbers arrive
   m_linkChartTimer = new QTimer(this);
   m_linkChartTimer->setInterval(1000);
   connect(m_linkChartTimer, &QTimer::timeout, this, &MainWindow::refreshLinkStatusActions);
+#ifdef Q_OS_MACOS
+  // fork: the platform menu exists only after setContextMenu(); the card re-attaches on every menu sync
+  m_linkCard = std::make_unique<deskflow::gui::LinkLatencyCard>(trayMenu, m_actionLinkLatency);
+#else
+  // Elsewhere the shell draws the card only while the menu is open (dbusmenu opened/closed events).
+  connect(trayMenu, &QMenu::aboutToShow, m_linkChartTimer, [this] {
+    refreshLinkStatusActions();
+    m_linkChartTimer->start();
+  });
+  connect(trayMenu, &QMenu::aboutToHide, m_linkChartTimer, qOverload<>(&QTimer::stop));
 #endif
   refreshLinkStatusActions();
 
@@ -910,10 +921,8 @@ void MainWindow::handleLogLine(const QString &line)
 
 void MainWindow::handleLinkStatus(const ::deskflow::LinkStatusLine &status)
 {
-  if (m_coreProcess.mode() != CoreMode::Server) {
-    return;
-  }
   // No throttle here: the core already writes at most one line per client every 500 ms.
+  // fork: a client gets the server's numbers (kOptionLinkDelay ...); its card appears with the first.
   m_linkStatusServerRunning = true;
   m_linkStatusByClient.insert(QString::fromStdString(status.clientName), status);
   // fork: feed the 2-minute chart; the history keeps one worst-per-second bin.
@@ -939,6 +948,11 @@ void MainWindow::refreshLinkStatusActions()
     return;
   }
 
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  const auto timeText = [](qint64 ms) {
+    return QDateTime::fromMSecsSinceEpoch(ms).toString(QStringLiteral("HH:mm:ss"));
+  };
+
   // Multiple clients: show the one with the largest delay and name it.
   const ::deskflow::LinkStatusLine *worst = nullptr;
   for (const auto &candidate : std::as_const(m_linkStatusByClient)) {
@@ -946,33 +960,53 @@ void MainWindow::refreshLinkStatusActions()
       worst = &candidate;
     }
   }
+  const bool down = m_linkHistory.isDisconnected();
+  const bool hasValue = worst != nullptr && !down;
+  const auto bins = m_linkHistory.bins(now);
+  const bool hasData = std::any_of(bins.cbegin(), bins.cend(), [](const auto &bin) { return bin.delayMs >= 0; });
 
+  // fork: the caption names the latest event in the window: a disconnection or a stall.
   QString secondLine;
   QString stallText;
+  const auto gap = m_linkHistory.lastDisconnection(now);
+  const qint64 stallAtMs = worst != nullptr ? worst->lastStallAtSec * 1000 : 0;
   if (worst != nullptr && worst->lastStallAtSec > 0) {
-    const auto when = QDateTime::fromSecsSinceEpoch(worst->lastStallAtSec).toString(QStringLiteral("HH:mm:ss"));
-    const auto seconds = QString::number(worst->lastStallMs / 1000.0, 'f', 1);
-    secondLine = tr("Last stall %1 · %2 s").arg(when, seconds);
-    stallText = tr("Last stall at %1, %2 s").arg(when, seconds);
+    stallText = tr("Last stall at %1, %2 s")
+                    .arg(timeText(stallAtMs), QString::number(worst->lastStallMs / 1000.0, 'f', 1));
   } else {
-    secondLine = tr("No stalls");
     stallText = tr("No stall since the server started");
   }
+  if (down && gap.has_value()) {
+    secondLine = tr("Disconnected since %1").arg(timeText(gap->startMs));
+  } else if (gap.has_value() && gap->endMs > stallAtMs) {
+    secondLine = tr("Disconnected %1 · %2 s")
+                     .arg(timeText(gap->startMs), QString::number((gap->endMs - gap->startMs) / 1000.0, 'f', 0));
+  } else if (worst != nullptr && worst->lastStallAtSec > 0) {
+    secondLine = tr("Last stall %1 · %2 s")
+                     .arg(timeText(stallAtMs), QString::number(worst->lastStallMs / 1000.0, 'f', 1));
+  } else {
+    secondLine = tr("No stalls");
+  }
+  const bool server = m_coreProcess.mode() == CoreMode::Server;
+  const QString emptyText = server ? tr("No client connected") : tr("Not connected to the server");
 
   // fork: both the card and the plain menu line use these translated details.
   QStringList tipLines;
   if (worst != nullptr) {
     tipLines << QString::fromStdString(worst->clientName);
-    tipLines << tr("Round trip %1 ms (avg %2 ms), unsent %3 B, retransmits %4")
-                    .arg(worst->rttcur)
-                    .arg(worst->srtt)
-                    .arg(worst->unacked)
-                    .arg(worst->retransDelta);
+    if (server) {
+      tipLines << tr("Round trip %1 ms (avg %2 ms), unsent %3 B, retransmits %4")
+                      .arg(worst->rttcur)
+                      .arg(worst->srtt)
+                      .arg(worst->unacked)
+                      .arg(worst->retransDelta);
+    }
     tipLines << stallText;
-    tipLines << tr("Chart: worst delay of each second over the last 2 minutes, log scale; lines at 30 and 100 ms; red bands are stalls");
   } else {
-    tipLines << tr("no client connected");
+    tipLines << emptyText;
   }
+  tipLines << tr("Chart: worst delay of each second over the last 2 minutes, log scale; lines at 30 and 100 ms; "
+                 "red bands are stalls, grey bands are disconnections");
   const QString toolTip = tipLines.join(QLatin1Char('\n'));
 
 #ifdef Q_OS_MACOS
@@ -980,44 +1014,48 @@ void MainWindow::refreshLinkStatusActions()
   deskflow::gui::LinkLatencyCard::State state;
   state.title = tr("Link latency");
   state.spanText = tr("2 min");
-  state.hasClient = worst != nullptr;
-  if (worst != nullptr) {
+  state.hasValue = hasValue;
+  if (hasValue) {
     state.delayMs = worst->delayMs;
     state.level = worst->level;
-    state.secondLine = secondLine;
-  } else {
-    state.noClientText = tr("No client connected");
   }
+  state.secondLine = secondLine;
+  state.emptyText = hasData ? QString() : emptyText;
   state.toolTip = toolTip;
-  state.bins = m_linkHistory.bins(QDateTime::currentMSecsSinceEpoch());
+  state.bins = bins;
   m_linkCard->update(state);
 #else
-  // fork: other platforms keep a single text line, with a coloured dot for the level.
-  if (worst == nullptr) {
-    m_actionLinkLatency->setText(tr("Latency: no client connected"));
-    m_actionLinkLatency->setIcon(QIcon());
-  } else {
-    static const auto dot = [](const QColor &color) {
-      QPixmap pixmap(32, 32);
-      pixmap.fill(Qt::transparent);
-      QPainter painter(&pixmap);
-      painter.setRenderHint(QPainter::Antialiasing);
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(color);
-      painter.drawEllipse(QRectF(6, 6, 20, 20));
-      return QIcon(pixmap);
-    };
-
-    // fork: the light variants of the card's level colours, so the dot matches everywhere.
-    QColor color(QStringLiteral("#248A3D")); // ok, below 30 ms
-    if (worst->level == ::deskflow::LinkLatencyLevel::Slow) {
-      color = QColor(QStringLiteral("#C93400")); // 30-100 ms
-    } else if (worst->level == ::deskflow::LinkLatencyLevel::Stall) {
-      color = QColor(QStringLiteral("#D70015")); // above 100 ms
-    }
-    m_actionLinkLatency->setIcon(dot(color));
-    m_actionLinkLatency->setText(tr("Latency %1 ms · %2").arg(worst->delayMs).arg(secondLine));
+  // fork: the same card, drawn by the desktop shell. GNOME's tray menu (dbusmenu) only takes text,
+  // so the card's data goes out as the vendor property x-deskflow-link-card and the homelab-keys
+  // GNOME Shell extension draws it in place of this item (see DBusMenuExporter). Without that
+  // extension the item stays one line of text. Disabled: the card is not a command.
+  QJsonArray delays;
+  QJsonArray levels;
+  for (const auto &bin : bins) {
+    delays.append(bin.disconnected ? -2 : static_cast<qint64>(bin.delayMs));
+    levels.append(static_cast<int>(bin.level));
   }
+  QJsonObject card;
+  card.insert(QStringLiteral("v"), 1);
+  card.insert(QStringLiteral("title"), tr("Link latency"));
+  card.insert(QStringLiteral("value"), hasValue ? QString::number(worst->delayMs) : QString());
+  card.insert(QStringLiteral("unit"), QStringLiteral("ms"));
+  card.insert(QStringLiteral("level"), hasValue ? static_cast<int>(worst->level) : -1);
+  card.insert(QStringLiteral("caption"), secondLine);
+  card.insert(QStringLiteral("span"), tr("2 min"));
+  card.insert(QStringLiteral("empty"), hasData ? QString() : emptyText);
+  card.insert(QStringLiteral("guides"), QJsonArray{30, 100});
+  card.insert(QStringLiteral("delay"), delays);
+  card.insert(QStringLiteral("levels"), levels);
+  m_actionLinkLatency->setProperty(
+      "x-deskflow-link-card", QString::fromUtf8(QJsonDocument(card).toJson(QJsonDocument::Compact))
+  );
+  m_actionLinkLatency->setEnabled(false);
+  m_actionLinkLatency->setIcon(QIcon());
+  m_actionLinkLatency->setText(
+      hasValue ? tr("Link latency %1 ms · %2").arg(worst->delayMs).arg(secondLine)
+               : tr("Link latency: %1").arg(hasData ? secondLine : emptyText)
+  );
   m_actionLinkLatency->setToolTip(toolTip);
 #endif
 }
@@ -1218,8 +1256,14 @@ void MainWindow::coreProcessStateChanged(ProcessState state)
     }
   }
 
-  // fork: the latency card exists only while the server core is running
-  if (state == Started && m_coreProcess.mode() == CoreMode::Server) {
+  // fork: the latency card exists only while the core runs: a server shows it at once,
+  // a client with the first numbers from its server (older servers send none)
+  if (state == Started && m_coreProcess.mode() == CoreMode::Client) {
+    m_linkStatusServerRunning = false;
+    m_linkStatusByClient.clear();
+    m_linkHistory.clear();
+    refreshLinkStatusActions();
+  } else if (state == Started && m_coreProcess.mode() == CoreMode::Server) {
     m_linkStatusServerRunning = true;
     m_linkStatusByClient.clear();
     m_linkHistory.clear();
@@ -1279,6 +1323,13 @@ void MainWindow::coreConnectionStateChanged(ConnectionState state)
     secureSocket(false);
   } else if (isVisible()) {
     showFirstConnectedMessage();
+  }
+
+  // fork: a client that lost its server marks the gap in the latency chart
+  if (state != ConnectionState::Connected && m_coreProcess.mode() == CoreMode::Client && m_linkStatusServerRunning) {
+    m_linkStatusByClient.clear();
+    m_linkHistory.disconnect(QDateTime::currentMSecsSinceEpoch());
+    refreshLinkStatusActions();
   }
 }
 
@@ -1509,6 +1560,9 @@ void MainWindow::serverClientsChanged(const QStringList &clients)
     }
     for (const auto &name : stale) {
       m_linkStatusByClient.remove(name);
+    }
+    if (!stale.isEmpty() && m_linkStatusByClient.isEmpty()) {
+      m_linkHistory.disconnect(QDateTime::currentMSecsSinceEpoch()); // grey band until a client is back
     }
     refreshLinkStatusActions();
   }

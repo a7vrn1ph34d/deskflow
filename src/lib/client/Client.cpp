@@ -22,6 +22,7 @@
 #include "deskflow/Computer.h"
 #include "deskflow/DeskflowException.h"
 #include "deskflow/IPlatformComputer.h"
+#include "deskflow/LinkLatency.h"
 #include "deskflow/PacketStreamFilter.h"
 #include "deskflow/ProtocolTypes.h"
 #include "deskflow/ProtocolUtil.h"
@@ -35,6 +36,7 @@
 #include <QMetaEnum>
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -530,6 +532,15 @@ void Client::setOptions(const OptionsList &options)
   if (m_enableClipboard && !m_maximumClipboardSize) {
     m_enableClipboard = false;
     LOG_INFO("clipboard sharing is disabled because the server set the maximum clipboard size to 0");
+  }
+
+  // fork: the server's view of this link (kOptionLinkDelay ...) goes to the GUI's tray card
+  if (deskflow::linkStatusLinesWanted()) {
+    if (const auto status = deskflow::linkStatusFromOptions(options, "server"); status.has_value()) {
+      // Deliberately not LOG: machine-readable UI data on stdout, parsed by CoreProcess.
+      std::printf("%s\n", deskflow::formatLinkStatusLine(*status).c_str());
+      std::fflush(stdout);
+    }
   }
 
   m_computer->setOptions(options);

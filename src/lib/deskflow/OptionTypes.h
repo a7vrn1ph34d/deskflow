@@ -62,6 +62,13 @@ static const OptionID kOptionClipboardSharingSize = OPTION_CODE("CLSZ");
 // (client/followServerAppearance) writes it to a state file, see
 // deskflow/ServerAppearanceFile.h. Clients that do not know the option ignore it.
 static const OptionID kOptionServerAppearance = OPTION_CODE("APPR");
+// fork: the server's view of the link to this client (see Server::sampleLinkLatency), sent
+// with each link status line it writes for that client, so the client's tray can draw the
+// same latency card. Clients that do not know the options ignore them.
+static const OptionID kOptionLinkDelay = OPTION_CODE("LKDL");   //!< delay in ms
+static const OptionID kOptionLinkLevel = OPTION_CODE("LKLV");   //!< LinkLatencyLevel (0 ok, 1 slow, 2 stall)
+static const OptionID kOptionLinkStallAt = OPTION_CODE("LKSA"); //!< last stall, seconds since the epoch (0: none)
+static const OptionID kOptionLinkStallMs = OPTION_CODE("LKSM"); //!< length of that stall in ms
 //@}
 
 //! @name Values of kOptionServerAppearance (fork)

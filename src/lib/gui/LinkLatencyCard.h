@@ -28,12 +28,12 @@ public:
   {
     QString title;                   // e.g. "Link latency"; drawn small, grey, uppercase
     QString spanText;                // e.g. "2 min"; under the right end of the chart
-    bool hasClient = false;          // false: "—" and noClientText inside the empty chart
+    bool hasValue = false;           // false: "—" instead of the number and dot (not connected now)
     int64_t delayMs = 0;
     ::deskflow::LinkLatencyLevel level = ::deskflow::LinkLatencyLevel::Ok;
-    QString secondLine;              // e.g. "Last stall 00:19:37 · 0.4 s" / "No stalls"; already translated
+    QString secondLine;              // e.g. "Last stall 00:19:37 · 0.4 s" / "Disconnected since …"; translated
     QString toolTip;                 // multi-line details; already translated
-    QString noClientText;            // e.g. "no client connected"; already translated
+    QString emptyText;               // non-empty: no chart, this text centred instead (nothing in the window)
     std::vector<::deskflow::LinkLatencyBin> bins; // LinkLatencyHistory::kSeconds entries, oldest first
   };
 

@@ -8,13 +8,10 @@
 
 #include <QAction>
 #include <QActionGroup>
-#include <QBuffer>
 #include <QDBusMetaType>
 #include <QDebug>
-#include <QIcon>
-#include <QImage>
+#include <QEvent>
 #include <QMenu>
-#include <QPixmap>
 
 namespace {
 
@@ -44,20 +41,6 @@ QString dbusLabel(const QString &text)
     }
   }
   return out;
-}
-
-QByteArray iconPng16(const QIcon &icon)
-{
-  if (icon.isNull())
-    return {};
-  const QImage image = icon.pixmap(QSize(16, 16)).toImage().convertToFormat(QImage::Format_ARGB32);
-  QByteArray bytes;
-  QBuffer buffer(&bytes);
-  if (buffer.open(QIODevice::WriteOnly)) {
-    image.save(&buffer, "PNG");
-    buffer.close();
-  }
-  return bytes;
 }
 
 } // namespace
@@ -236,8 +219,10 @@ DBusMenuExporter::DBusMenuExporter(QMenu *menu, QObject *parent) : QDBusAbstract
   m_timer->setInterval(0);
   connect(m_timer, &QTimer::timeout, this, &DBusMenuExporter::flushUpdate);
 
-  if (m_menu != nullptr)
+  if (m_menu != nullptr) {
     installFilters(m_menu);
+    installActionFilters(m_menu);
+  }
 }
 
 uint DBusMenuExporter::version() const
@@ -273,11 +258,26 @@ void DBusMenuExporter::installFilters(QMenu *menu)
   }
 }
 
+void DBusMenuExporter::installActionFilters(QMenu *menu)
+{
+  // A dynamic property change (x-... vendor properties) reaches only the action itself.
+  // installEventFilter() on an object that already has this filter does not add it twice.
+  const QList<QAction *> actions = menu->actions();
+  for (QAction *action : actions) {
+    action->installEventFilter(this);
+    if (action->menu() != nullptr)
+      installActionFilters(action->menu());
+  }
+}
+
 bool DBusMenuExporter::eventFilter(QObject *obj, QEvent *event)
 {
   Q_UNUSED(obj)
   if (event->type() == QEvent::ActionAdded || event->type() == QEvent::ActionRemoved ||
       event->type() == QEvent::ActionChanged) {
+    scheduleUpdate();
+  } else if (event->type() == QEvent::DynamicPropertyChange &&
+             static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName().startsWith("x-")) {
     scheduleUpdate();
   }
   return false; // never consume the event
@@ -292,6 +292,7 @@ void DBusMenuExporter::scheduleUpdate()
 void DBusMenuExporter::flushUpdate()
 {
   installFilters(m_menu); // submenus added since the last pass
+  installActionFilters(m_menu);
   ++m_revision;
   Q_EMIT LayoutUpdated(m_revision, 0);
 }
@@ -350,11 +351,14 @@ QVariantMap DBusMenuExporter::propertiesForAction(QAction *action, const QString
   if (!action->isVisible())
     put(QStringLiteral("visible"), false);
 
-  const QIcon icon = action->icon();
-  if (!icon.isNull()) {
-    const QByteArray png = iconPng16(icon);
-    if (!png.isEmpty())
-      put(QStringLiteral("icon-data"), png);
+  // fork: no icons; the tray menu looks like the macOS one, which has none.
+
+  // fork: vendor properties ("x-..." in the dbusmenu spec) are the action's dynamic properties of
+  // that name, e.g. x-deskflow-link-card, which a GNOME Shell extension draws as the latency card.
+  const QList<QByteArray> dynamicNames = action->dynamicPropertyNames();
+  for (const QByteArray &name : dynamicNames) {
+    if (name.startsWith("x-"))
+      put(QString::fromLatin1(name), action->property(name.constData()).toString());
   }
 
   if (action->isCheckable()) {

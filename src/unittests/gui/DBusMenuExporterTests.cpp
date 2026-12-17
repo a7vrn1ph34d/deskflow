@@ -20,7 +20,9 @@
 #include <QDBusObjectPath>
 #include <QDBusReply>
 #include <QDBusVariant>
+#include <QIcon>
 #include <QMenu>
+#include <QPixmap>
 #include <QSignalSpy>
 #include <QTest>
 
@@ -38,6 +40,7 @@ private Q_SLOTS:
   void revisionUpdates();
   void aboutToShow();
   void hiddenSeparator();
+  void vendorPropertyNoIcon();
   void noWatcher();
 
   void onLayoutUpdated(uint revision, int parent);
@@ -215,6 +218,33 @@ void DBusMenuExporterTests::hiddenSeparator()
   QVERIFY(!last.properties.value(QStringLiteral("visible")).toBool());
   m_menu.removeAction(separator);
   delete separator;
+}
+
+void DBusMenuExporterTests::vendorPropertyNoIcon()
+{
+  QPixmap pixmap(16, 16);
+  pixmap.fill(Qt::red);
+  QAction *action = m_menu.addAction(QIcon(pixmap), QStringLiteral("Card"));
+  action->setProperty("x-deskflow-link-card", QStringLiteral("{\"v\":1}"));
+  QTest::qWait(10);
+  DBusMenuLayoutItem root = fetchLayout();
+  QVERIFY(!root.children.isEmpty());
+  QVariantMap props = root.children.last().properties;
+  QCOMPARE(props.value(QStringLiteral("label")).toString(), QStringLiteral("Card"));
+  QVERIFY(!props.contains(QStringLiteral("icon-data"))); // no icons, as on macOS
+  QVERIFY(!props.contains(QStringLiteral("icon-name")));
+  QCOMPARE(props.value(QStringLiteral("x-deskflow-link-card")).toString(), QStringLiteral("{\"v\":1}"));
+
+  // changing only the dynamic property publishes a new layout revision with the new value
+  const qsizetype before = m_updates.size();
+  action->setProperty("x-deskflow-link-card", QStringLiteral("{\"v\":2}"));
+  QTRY_VERIFY(m_updates.size() > before);
+  root = fetchLayout();
+  props = root.children.last().properties;
+  QCOMPARE(props.value(QStringLiteral("x-deskflow-link-card")).toString(), QStringLiteral("{\"v\":2}"));
+
+  m_menu.removeAction(action);
+  delete action;
 }
 
 void DBusMenuExporterTests::noWatcher()
