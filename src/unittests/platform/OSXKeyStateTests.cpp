@@ -16,6 +16,15 @@
 #define A_CHAR_ID 0x00000061
 #define A_CHAR_BUTTON 001
 
+namespace {
+// fork: the fakePoll* tests post real key events (Shift, "a", Backspace) at the HID tap, which land in
+// whatever app has focus on the machine running them, or go on to a Deskflow client. Opt-in only.
+bool systemInputAllowed()
+{
+  return qEnvironmentVariableIsSet("DESKFLOW_TEST_SYSTEM_INPUT");
+}
+} // namespace
+
 void OSXKeyStateTests::initTestCase()
 {
   m_arch.init();
@@ -57,6 +66,8 @@ void OSXKeyStateTests::mapModifiersFromOSX_OSXMask()
 
 void OSXKeyStateTests::fakePollShift()
 {
+  if (!systemInputAllowed())
+    QSKIP("posts real key events; set DESKFLOW_TEST_SYSTEM_INPUT=1 to run");
   deskflow::KeyMap keyMap;
   EventQueue eventQueue;
   OSXKeyState keyState(&eventQueue, keyMap, {"en"}, true);
@@ -77,6 +88,8 @@ void OSXKeyStateTests::fakePollShift()
 
 void OSXKeyStateTests::fakePollChar()
 {
+  if (!systemInputAllowed())
+    QSKIP("posts real key events; set DESKFLOW_TEST_SYSTEM_INPUT=1 to run");
   deskflow::KeyMap keyMap;
   EventQueue eventQueue;
   OSXKeyState keyState(&eventQueue, keyMap, {"en"}, true);
@@ -96,6 +109,8 @@ void OSXKeyStateTests::fakePollChar()
 
 void OSXKeyStateTests::fakePollCharWithModifier()
 {
+  if (!systemInputAllowed())
+    QSKIP("posts real key events; set DESKFLOW_TEST_SYSTEM_INPUT=1 to run");
   deskflow::KeyMap keyMap;
   EventQueue eventQueue;
   OSXKeyState keyState(&eventQueue, keyMap, {"en"}, true);
