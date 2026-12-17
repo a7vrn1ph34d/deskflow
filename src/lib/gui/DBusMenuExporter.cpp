@@ -1,0 +1,492 @@
+/*
+ * Deskflow -- mouse and keyboard sharing utility
+ * SPDX-FileCopyrightText: (C) 2026 Deskflow Developers
+ * SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception
+ */
+
+#include "DBusMenuExporter.h"
+
+#include <QAction>
+#include <QActionGroup>
+#include <QBuffer>
+#include <QDBusMetaType>
+#include <QDebug>
+#include <QIcon>
+#include <QImage>
+#include <QMenu>
+#include <QPixmap>
+
+namespace {
+
+// dbusmenu uses '_' for the mnemonic marker: && -> &, &x -> _x, and a literal
+// underscore is doubled so it survives the client-side single-underscore pass.
+QString dbusLabel(const QString &text)
+{
+  QString out;
+  out.reserve(text.size());
+  for (int i = 0; i < text.size(); ++i) {
+    const QChar c = text.at(i);
+    if (c == u'&') {
+      if (i + 1 < text.size() && text.at(i + 1) == u'&') {
+        out.append(u'&');
+        ++i;
+      } else if (i + 1 < text.size()) {
+        out.append(u'_');
+        out.append(text.at(++i));
+      } else {
+        out.append(u'&');
+      }
+    } else if (c == u'_') {
+      out.append(u'_');
+      out.append(u'_');
+    } else {
+      out.append(c);
+    }
+  }
+  return out;
+}
+
+QByteArray iconPng16(const QIcon &icon)
+{
+  if (icon.isNull())
+    return {};
+  const QImage image = icon.pixmap(QSize(16, 16)).toImage().convertToFormat(QImage::Format_ARGB32);
+  QByteArray bytes;
+  QBuffer buffer(&bytes);
+  if (buffer.open(QIODevice::WriteOnly)) {
+    image.save(&buffer, "PNG");
+    buffer.close();
+  }
+  return bytes;
+}
+
+} // namespace
+
+namespace deskflow::gui {
+
+QDBusArgument &operator<<(QDBusArgument &argument, const DBusMenuItem &item)
+{
+  argument.beginStructure();
+  argument << item.id;
+  argument << item.properties;
+  argument.endStructure();
+  return argument;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &argument, DBusMenuItem &item)
+{
+  argument.beginStructure();
+  argument >> item.id;
+  argument >> item.properties;
+  argument.endStructure();
+  return argument;
+}
+
+QDBusArgument &operator<<(QDBusArgument &argument, const QList<DBusMenuItem> &items)
+{
+  argument.beginArray(qMetaTypeId<DBusMenuItem>());
+  for (const DBusMenuItem &item : items)
+    argument << item;
+  argument.endArray();
+  return argument;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &argument, QList<DBusMenuItem> &items)
+{
+  argument.beginArray();
+  items.clear();
+  while (!argument.atEnd()) {
+    DBusMenuItem item;
+    argument >> item;
+    items.append(item);
+  }
+  argument.endArray();
+  return argument;
+}
+
+QDBusArgument &operator<<(QDBusArgument &argument, const DBusMenuItemKeys &item)
+{
+  argument.beginStructure();
+  argument << item.id;
+  argument << item.properties;
+  argument.endStructure();
+  return argument;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &argument, DBusMenuItemKeys &item)
+{
+  argument.beginStructure();
+  argument >> item.id;
+  argument >> item.properties;
+  argument.endStructure();
+  return argument;
+}
+
+QDBusArgument &operator<<(QDBusArgument &argument, const QList<DBusMenuItemKeys> &items)
+{
+  argument.beginArray(qMetaTypeId<DBusMenuItemKeys>());
+  for (const DBusMenuItemKeys &item : items)
+    argument << item;
+  argument.endArray();
+  return argument;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &argument, QList<DBusMenuItemKeys> &items)
+{
+  argument.beginArray();
+  items.clear();
+  while (!argument.atEnd()) {
+    DBusMenuItemKeys item;
+    argument >> item;
+    items.append(item);
+  }
+  argument.endArray();
+  return argument;
+}
+
+QDBusArgument &operator<<(QDBusArgument &argument, const DBusMenuLayoutItem &item)
+{
+  argument.beginStructure();
+  argument << item.id;
+  argument << item.properties;
+  // av: a variant-wrapped copy of each child keeps the recursive (ia{sv}av)
+  // signature well-formed for clients like dbusMenu.js.
+  argument.beginArray(qMetaTypeId<QDBusVariant>());
+  for (const DBusMenuLayoutItem &child : item.children)
+    argument << QDBusVariant(QVariant::fromValue(child));
+  argument.endArray();
+  argument.endStructure();
+  return argument;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &argument, DBusMenuLayoutItem &item)
+{
+  argument.beginStructure();
+  argument >> item.id;
+  argument >> item.properties;
+  argument.beginArray();
+  while (!argument.atEnd()) {
+    QDBusVariant variant;
+    argument >> variant;
+    // Received over the bus the child is still a QDBusArgument; qdbus_cast decodes either form.
+    item.children.append(qdbus_cast<DBusMenuLayoutItem>(variant.variant()));
+  }
+  argument.endArray();
+  argument.endStructure();
+  return argument;
+}
+
+QDBusArgument &operator<<(QDBusArgument &argument, const DBusMenuEvent &event)
+{
+  argument.beginStructure();
+  argument << event.id;
+  argument << event.eventId;
+  argument << event.data;
+  argument << event.timestamp;
+  argument.endStructure();
+  return argument;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &argument, DBusMenuEvent &event)
+{
+  argument.beginStructure();
+  argument >> event.id;
+  argument >> event.eventId;
+  argument >> event.data;
+  argument >> event.timestamp;
+  argument.endStructure();
+  return argument;
+}
+
+QDBusArgument &operator<<(QDBusArgument &argument, const QList<DBusMenuEvent> &events)
+{
+  argument.beginArray(qMetaTypeId<DBusMenuEvent>());
+  for (const DBusMenuEvent &event : events)
+    argument << event;
+  argument.endArray();
+  return argument;
+}
+
+const QDBusArgument &operator>>(const QDBusArgument &argument, QList<DBusMenuEvent> &events)
+{
+  argument.beginArray();
+  events.clear();
+  while (!argument.atEnd()) {
+    DBusMenuEvent event;
+    argument >> event;
+    events.append(event);
+  }
+  argument.endArray();
+  return argument;
+}
+
+DBusMenuExporter::DBusMenuExporter(QMenu *menu, QObject *parent) : QDBusAbstractAdaptor(parent), m_menu(menu)
+{
+  // Register before registerObject() so QtDBus can build introspection/signatures.
+  qDBusRegisterMetaType<DBusMenuItem>();
+  qDBusRegisterMetaType<QList<DBusMenuItem>>();
+  qDBusRegisterMetaType<DBusMenuItemKeys>();
+  qDBusRegisterMetaType<QList<DBusMenuItemKeys>>();
+  qDBusRegisterMetaType<DBusMenuLayoutItem>();
+  qDBusRegisterMetaType<DBusMenuEvent>();
+  qDBusRegisterMetaType<QList<DBusMenuEvent>>();
+
+  m_timer = new QTimer(this);
+  m_timer->setSingleShot(true);
+  m_timer->setInterval(0);
+  connect(m_timer, &QTimer::timeout, this, &DBusMenuExporter::flushUpdate);
+
+  if (m_menu != nullptr)
+    installFilters(m_menu);
+}
+
+uint DBusMenuExporter::version() const
+{
+  return 4;
+}
+
+QString DBusMenuExporter::textDirection() const
+{
+  return QStringLiteral("ltr");
+}
+
+QString DBusMenuExporter::status() const
+{
+  return QStringLiteral("normal");
+}
+
+QStringList DBusMenuExporter::iconThemePath() const
+{
+  return {};
+}
+
+void DBusMenuExporter::installFilters(QMenu *menu)
+{
+  if (menu == nullptr || m_filteredMenus.contains(menu))
+    return;
+  m_filteredMenus.insert(menu);
+  menu->installEventFilter(this);
+  const QList<QAction *> actions = menu->actions();
+  for (QAction *action : actions) {
+    if (action->menu() != nullptr)
+      installFilters(action->menu());
+  }
+}
+
+bool DBusMenuExporter::eventFilter(QObject *obj, QEvent *event)
+{
+  Q_UNUSED(obj)
+  if (event->type() == QEvent::ActionAdded || event->type() == QEvent::ActionRemoved ||
+      event->type() == QEvent::ActionChanged) {
+    scheduleUpdate();
+  }
+  return false; // never consume the event
+}
+
+void DBusMenuExporter::scheduleUpdate()
+{
+  // 0 ms single shot: many changes in one event loop turn produce one signal.
+  m_timer->start();
+}
+
+void DBusMenuExporter::flushUpdate()
+{
+  installFilters(m_menu); // submenus added since the last pass
+  ++m_revision;
+  Q_EMIT LayoutUpdated(m_revision, 0);
+}
+
+int DBusMenuExporter::idForAction(QAction *action)
+{
+  const auto it = m_actionIds.constFind(action);
+  if (it != m_actionIds.constEnd())
+    return it.value();
+
+  const int id = m_nextId++;
+  m_actionIds.insert(action, id);
+  m_idActions.insert(id, action);
+  connect(action, &QObject::destroyed, this, [this, action] { removeAction(action); });
+  return id;
+}
+
+void DBusMenuExporter::removeAction(QAction *action)
+{
+  const int id = m_actionIds.take(action);
+  if (id != 0)
+    m_idActions.remove(id);
+}
+
+QAction *DBusMenuExporter::actionForId(int id) const
+{
+  return m_idActions.value(id, nullptr);
+}
+
+QMenu *DBusMenuExporter::menuForId(int id) const
+{
+  if (id == 0)
+    return m_menu;
+  QAction *action = actionForId(id);
+  return action != nullptr ? action->menu() : nullptr;
+}
+
+QVariantMap DBusMenuExporter::propertiesForAction(QAction *action, const QStringList &names) const
+{
+  QVariantMap props;
+  const auto put = [&](const QString &key, const QVariant &value) {
+    if (names.isEmpty() || names.contains(key))
+      props.insert(key, value);
+  };
+
+  if (action->isSeparator()) {
+    put(QStringLiteral("type"), QStringLiteral("separator"));
+    if (!action->isVisible())
+      put(QStringLiteral("visible"), false); // e.g. the one under the hidden latency line
+    return props;
+  }
+
+  put(QStringLiteral("label"), dbusLabel(action->text()));
+  if (!action->isEnabled())
+    put(QStringLiteral("enabled"), false);
+  if (!action->isVisible())
+    put(QStringLiteral("visible"), false);
+
+  const QIcon icon = action->icon();
+  if (!icon.isNull()) {
+    const QByteArray png = iconPng16(icon);
+    if (!png.isEmpty())
+      put(QStringLiteral("icon-data"), png);
+  }
+
+  if (action->isCheckable()) {
+    const QActionGroup *group = action->actionGroup();
+    const bool exclusive = group != nullptr && group->exclusionPolicy() != QActionGroup::ExclusionPolicy::None;
+    put(QStringLiteral("toggle-type"), exclusive ? QStringLiteral("radio") : QStringLiteral("checkmark"));
+    put(QStringLiteral("toggle-state"), action->isChecked() ? 1 : 0);
+  }
+
+  if (action->menu() != nullptr)
+    put(QStringLiteral("children-display"), QStringLiteral("submenu"));
+
+  return props;
+}
+
+QVariantMap DBusMenuExporter::propertiesForId(int id, const QStringList &names) const
+{
+  if (id == 0) {
+    QVariantMap props;
+    if (names.isEmpty() || names.contains(QStringLiteral("children-display")))
+      props.insert(QStringLiteral("children-display"), QStringLiteral("submenu"));
+    return props;
+  }
+  QAction *action = actionForId(id);
+  return action != nullptr ? propertiesForAction(action, names) : QVariantMap();
+}
+
+DBusMenuLayoutItem DBusMenuExporter::buildLayoutItem(int id, int depth, const QStringList &names)
+{
+  DBusMenuLayoutItem item;
+  item.id = id;
+  item.properties = propertiesForId(id, names);
+  if (depth == 0)
+    return item;
+
+  const int childDepth = depth > 0 ? depth - 1 : -1;
+  QMenu *menu = menuForId(id);
+  if (menu == nullptr)
+    return item;
+  const QList<QAction *> actions = menu->actions();
+  for (QAction *action : actions)
+    item.children.append(buildLayoutItem(idForAction(action), childDepth, names));
+  return item;
+}
+
+uint DBusMenuExporter::GetLayout(int parentId, int recursionDepth, const QStringList &propertyNames, DBusMenuLayoutItem &layout)
+{
+  layout = buildLayoutItem(parentId, recursionDepth, propertyNames);
+  return m_revision;
+}
+
+QList<DBusMenuItem> DBusMenuExporter::GetGroupProperties(const QList<int> &ids, const QStringList &propertyNames)
+{
+  QList<DBusMenuItem> result;
+  for (int id : ids) {
+    DBusMenuItem item;
+    item.id = id;
+    item.properties = propertiesForId(id, propertyNames);
+    result.append(item);
+  }
+  return result;
+}
+
+QDBusVariant DBusMenuExporter::GetProperty(int id, const QString &name)
+{
+  const QVariantMap props = propertiesForId(id, {name});
+  return QDBusVariant(props.value(name));
+}
+
+void DBusMenuExporter::Event(int id, const QString &eventId, const QDBusVariant &data, uint timestamp)
+{
+  Q_UNUSED(data)
+  Q_UNUSED(timestamp)
+  processEvent(id, eventId);
+}
+
+QList<int> DBusMenuExporter::EventGroup(const QList<DBusMenuEvent> &events)
+{
+  QList<int> errors;
+  for (const DBusMenuEvent &event : events) {
+    if (actionForId(event.id) == nullptr && menuForId(event.id) == nullptr) {
+      errors.append(event.id);
+      continue;
+    }
+    processEvent(event.id, event.eventId);
+  }
+  return errors;
+}
+
+bool DBusMenuExporter::AboutToShow(int id)
+{
+  const uint before = m_revision;
+  QMenu *menu = menuForId(id);
+  if (menu != nullptr)
+    QMetaObject::invokeMethod(menu, "aboutToShow");
+  // aboutToShow may have changed actions (e.g. the clipboard history item): publish that now,
+  // so the shell fetches the new layout before it shows the menu.
+  if (m_timer->isActive()) {
+    m_timer->stop();
+    flushUpdate();
+  }
+  return m_revision != before;
+}
+
+QList<int> DBusMenuExporter::AboutToShowGroup(const QList<int> &ids, QList<int> &idErrors)
+{
+  QList<int> updates;
+  for (int id : ids) {
+    QMenu *menu = menuForId(id);
+    if (menu == nullptr) {
+      idErrors.append(id);
+      continue;
+    }
+    QMetaObject::invokeMethod(menu, "aboutToShow");
+    updates.append(id);
+  }
+  return updates;
+}
+
+void DBusMenuExporter::processEvent(int id, const QString &eventId)
+{
+  if (eventId == QStringLiteral("clicked")) {
+    QAction *action = actionForId(id);
+    if (action != nullptr && action->isEnabled() && action->isVisible())
+      QMetaObject::invokeMethod(action, &QAction::trigger, Qt::QueuedConnection);
+    return;
+  }
+  if (eventId == QStringLiteral("opened") || eventId == QStringLiteral("closed")) {
+    QMenu *menu = menuForId(id);
+    if (menu != nullptr)
+      QMetaObject::invokeMethod(menu, eventId == QStringLiteral("opened") ? "aboutToShow" : "aboutToHide");
+  }
+}
+
+} // namespace deskflow::gui

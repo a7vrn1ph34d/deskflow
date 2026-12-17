@@ -28,6 +28,7 @@
 #include "common/UrlConstants.h"
 #include "common/VersionInfo.h"
 #include "gui/Messages.h"
+#include "gui/TrayIcon.h"
 #include "gui/TlsUtility.h"
 #include "gui/core/CoreProcess.h"
 #include "gui/ipc/DaemonIpcClient.h"
@@ -55,7 +56,9 @@
 #include <QScreen>
 #include <QScrollBar>
 #include <QStackedWidget>
+#include <QStringList>
 #include <QTabBar>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <memory>
@@ -69,7 +72,7 @@ using namespace deskflow::gui;
 MainWindow::MainWindow()
     : ui{std::make_unique<Ui::MainWindow>()},
       m_coreProcess(m_serverConfig),
-      m_trayIcon{new QSystemTrayIcon(this)},
+      m_trayIcon{new TrayIcon(this)},
       m_guiDupeChecker{new QLocalServer(this)},
       m_daemonIpcClient{new ipc::DaemonIpcClient(this)},
       m_logDock{new LogDock(this)},
@@ -287,7 +290,7 @@ void MainWindow::connectSlots()
 
   // Mac os tray will only show a menu
   if (!deskflow::platform::isMac())
-    connect(m_trayIcon, &QSystemTrayIcon::activated, this, &MainWindow::trayIconActivated);
+    connect(m_trayIcon, &TrayIcon::activated, this, &MainWindow::trayIconActivated);
 
   connect(&m_coreProcess, &CoreProcess::connectedClientsChanged, this, &MainWindow::serverClientsChanged);
   connect(&m_coreProcess, &CoreProcess::unrecognisedClient, this, &MainWindow::handleUnrecognisedClient);
@@ -396,7 +399,7 @@ void MainWindow::serverConfigSaving()
 
 void MainWindow::trayIconActivated(QSystemTrayIcon::ActivationReason reason)
 {
-  if (reason != QSystemTrayIcon::Trigger)
+  if (reason != QSystemTrayIcon::Trigger && reason != QSystemTrayIcon::MiddleClick)
     return;
   isVisible() ? hide() : showAndActivate();
 }
@@ -461,6 +464,7 @@ void MainWindow::clearSettings()
 
   m_linkStatusServerRunning = false;
   m_linkStatusByClient.clear();
+  m_linkHistory.clear();
   refreshLinkStatusActions();
 
   m_saveOnExit = false;
@@ -807,12 +811,9 @@ void MainWindow::createMenuBar()
 void MainWindow::setupTrayIcon()
 {
   auto trayMenu = new QMenu(this);
-  // fork: link latency to the clients first, read at a glance when the menu opens
-  m_actionLinkLatency = trayMenu->addAction(QString());
-  m_actionLinkDetail = trayMenu->addAction(QString());
-  m_actionLinkStall = trayMenu->addAction(QString());
+  // fork: the macOS card replaces this item's view, so the title stays fixed (never translated or replaced)
+  m_actionLinkLatency = trayMenu->addAction(QStringLiteral("Deskflow link latency"));
   m_actionLinkSeparator = trayMenu->addSeparator();
-  refreshLinkStatusActions();
   // fork: the history has one look, the popup's (as Maccy's menu-bar icon opens its popup)
   trayMenu->addAction(m_actionClipboardHistory);
   connect(trayMenu, &QMenu::aboutToShow, this, &MainWindow::updateClipboardHistoryAction);
@@ -823,6 +824,15 @@ void MainWindow::setupTrayIcon()
   trayMenu->insertSeparator(m_actionMinimize);
   trayMenu->insertSeparator(m_actionTrayQuit);
   m_trayIcon->setContextMenu(trayMenu);
+
+#ifdef Q_OS_MACOS
+  // fork: the platform menu exists only after setContextMenu(); the card re-attaches on every menu sync
+  m_linkCard = std::make_unique<deskflow::gui::LinkLatencyCard>(trayMenu, m_actionLinkLatency);
+  m_linkChartTimer = new QTimer(this);
+  m_linkChartTimer->setInterval(1000);
+  connect(m_linkChartTimer, &QTimer::timeout, this, &MainWindow::refreshLinkStatusActions);
+#endif
+  refreshLinkStatusActions();
 
   setTrayIcon();
   m_trayIcon->show();
@@ -906,6 +916,8 @@ void MainWindow::handleLinkStatus(const ::deskflow::LinkStatusLine &status)
   // No throttle here: the core already writes at most one line per client every 500 ms.
   m_linkStatusServerRunning = true;
   m_linkStatusByClient.insert(QString::fromStdString(status.clientName), status);
+  // fork: feed the 2-minute chart; the history keeps one worst-per-second bin.
+  m_linkHistory.add(QDateTime::currentMSecsSinceEpoch(), status.delayMs, status.level);
   refreshLinkStatusActions();
 }
 
@@ -914,11 +926,16 @@ void MainWindow::refreshLinkStatusActions()
   if (m_actionLinkLatency == nullptr) {
     return;
   }
+
   const bool show = m_linkStatusServerRunning;
-  for (auto *action : {m_actionLinkLatency, m_actionLinkDetail, m_actionLinkStall, m_actionLinkSeparator}) {
-    action->setVisible(show);
-  }
+  m_actionLinkLatency->setVisible(show);
+  m_actionLinkSeparator->setVisible(show);
   if (!show) {
+#ifdef Q_OS_MACOS
+    if (m_linkChartTimer != nullptr) {
+      m_linkChartTimer->stop();
+    }
+#endif
     return;
   }
 
@@ -930,49 +947,79 @@ void MainWindow::refreshLinkStatusActions()
     }
   }
 
-  // A coloured dot carries the level (the text stays in the menu's own colour).
-  static const auto dot = [](const QColor &color) {
-    QPixmap pixmap(32, 32);
-    pixmap.fill(Qt::transparent);
-    QPainter painter(&pixmap);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(color);
-    painter.drawEllipse(QRectF(6, 6, 20, 20));
-    return QIcon(pixmap);
-  };
+  QString secondLine;
+  QString stallText;
+  if (worst != nullptr && worst->lastStallAtSec > 0) {
+    const auto when = QDateTime::fromSecsSinceEpoch(worst->lastStallAtSec).toString(QStringLiteral("HH:mm:ss"));
+    const auto seconds = QString::number(worst->lastStallMs / 1000.0, 'f', 1);
+    secondLine = tr("Last stall %1 · %2 s").arg(when, seconds);
+    stallText = tr("Last stall at %1, %2 s").arg(when, seconds);
+  } else {
+    secondLine = tr("No stalls");
+    stallText = tr("No stall since the server started");
+  }
 
+  // fork: both the card and the plain menu line use these translated details.
+  QStringList tipLines;
+  if (worst != nullptr) {
+    tipLines << QString::fromStdString(worst->clientName);
+    tipLines << tr("Round trip %1 ms (avg %2 ms), unsent %3 B, retransmits %4")
+                    .arg(worst->rttcur)
+                    .arg(worst->srtt)
+                    .arg(worst->unacked)
+                    .arg(worst->retransDelta);
+    tipLines << stallText;
+    tipLines << tr("Chart: worst delay of each second over the last 2 minutes, log scale; lines at 30 and 100 ms; red bands are stalls");
+  } else {
+    tipLines << tr("no client connected");
+  }
+  const QString toolTip = tipLines.join(QLatin1Char('\n'));
+
+#ifdef Q_OS_MACOS
+  // fork: the whole first menu item is one custom view (see LinkLatencyCard.mm).
+  deskflow::gui::LinkLatencyCard::State state;
+  state.title = tr("Link latency");
+  state.spanText = tr("2 min");
+  state.hasClient = worst != nullptr;
+  if (worst != nullptr) {
+    state.delayMs = worst->delayMs;
+    state.level = worst->level;
+    state.secondLine = secondLine;
+  } else {
+    state.noClientText = tr("No client connected");
+  }
+  state.toolTip = toolTip;
+  state.bins = m_linkHistory.bins(QDateTime::currentMSecsSinceEpoch());
+  m_linkCard->update(state);
+#else
+  // fork: other platforms keep a single text line, with a coloured dot for the level.
   if (worst == nullptr) {
     m_actionLinkLatency->setText(tr("Latency: no client connected"));
     m_actionLinkLatency->setIcon(QIcon());
-    m_actionLinkDetail->setVisible(false);
-    m_actionLinkStall->setVisible(false);
-    return;
-  }
-
-  QColor color(QStringLiteral("#34c759")); // ok, below 30 ms
-  if (worst->level == ::deskflow::LinkLatencyLevel::Slow) {
-    color = QColor(QStringLiteral("#ff9500")); // 30-100 ms
-  } else if (worst->level == ::deskflow::LinkLatencyLevel::Stall) {
-    color = QColor(QStringLiteral("#ff3b30")); // above 100 ms
-  }
-  m_actionLinkLatency->setIcon(dot(color));
-  m_actionLinkLatency->setText(
-      tr("Latency %1 ms to %2").arg(worst->delayMs).arg(QString::fromStdString(worst->clientName))
-  );
-  m_actionLinkDetail->setText(tr("Round trip %1 ms (avg %2 ms), unsent %3 B, retransmits %4")
-                                  .arg(worst->rttcur)
-                                  .arg(worst->srtt)
-                                  .arg(worst->unacked)
-                                  .arg(worst->retransDelta));
-  if (worst->lastStallAtSec > 0) {
-    const auto when = QDateTime::fromSecsSinceEpoch(worst->lastStallAtSec).toString(QStringLiteral("HH:mm:ss"));
-    m_actionLinkStall->setText(
-        tr("Last stall at %1, %2 s").arg(when, QString::number(worst->lastStallMs / 1000.0, 'f', 1))
-    );
   } else {
-    m_actionLinkStall->setText(tr("No stall since the server started"));
+    static const auto dot = [](const QColor &color) {
+      QPixmap pixmap(32, 32);
+      pixmap.fill(Qt::transparent);
+      QPainter painter(&pixmap);
+      painter.setRenderHint(QPainter::Antialiasing);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(color);
+      painter.drawEllipse(QRectF(6, 6, 20, 20));
+      return QIcon(pixmap);
+    };
+
+    // fork: the light variants of the card's level colours, so the dot matches everywhere.
+    QColor color(QStringLiteral("#248A3D")); // ok, below 30 ms
+    if (worst->level == ::deskflow::LinkLatencyLevel::Slow) {
+      color = QColor(QStringLiteral("#C93400")); // 30-100 ms
+    } else if (worst->level == ::deskflow::LinkLatencyLevel::Stall) {
+      color = QColor(QStringLiteral("#D70015")); // above 100 ms
+    }
+    m_actionLinkLatency->setIcon(dot(color));
+    m_actionLinkLatency->setText(tr("Latency %1 ms · %2").arg(worst->delayMs).arg(secondLine));
   }
+  m_actionLinkLatency->setToolTip(toolTip);
+#endif
 }
 
 void MainWindow::handleUnrecognisedClient(const QString &clientName)
@@ -1171,14 +1218,26 @@ void MainWindow::coreProcessStateChanged(ProcessState state)
     }
   }
 
-  // fork: the latency lines exist only while the server core is running
+  // fork: the latency card exists only while the server core is running
   if (state == Started && m_coreProcess.mode() == CoreMode::Server) {
     m_linkStatusServerRunning = true;
     m_linkStatusByClient.clear();
+    m_linkHistory.clear();
+#ifdef Q_OS_MACOS
+    if (m_linkChartTimer != nullptr) {
+      m_linkChartTimer->start();
+    }
+#endif
     refreshLinkStatusActions();
   } else if (state != Started && state != Starting && state != RetryPending && m_linkStatusServerRunning) {
     m_linkStatusServerRunning = false;
     m_linkStatusByClient.clear();
+    m_linkHistory.clear();
+#ifdef Q_OS_MACOS
+    if (m_linkChartTimer != nullptr) {
+      m_linkChartTimer->stop();
+    }
+#endif
     refreshLinkStatusActions();
   }
 

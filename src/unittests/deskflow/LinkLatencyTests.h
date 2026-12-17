@@ -21,4 +21,11 @@ private Q_SLOTS:
   void retransmits_countedOverLastSecond();
   void statusLine_roundTripWithSpacedName();
   void statusLine_rejectsOtherLines();
+  void history_sameSecondTakesMax();
+  void history_twoSecondRepeatsConnect();
+  void history_fiveSecondGapIsEmpty();
+  void history_oldSamplesFallOutOfWindow();
+  void history_tailGoesEmptyAfterThreeSeconds();
+  void history_timeReversalClears();
+  void history_clearEmptiesChart();
 };

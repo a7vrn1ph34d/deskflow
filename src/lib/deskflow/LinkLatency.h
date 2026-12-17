@@ -6,12 +6,14 @@
 
 #pragma once
 
+#include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <deque>
 #include <optional>
 #include <string>
 #include <system_error>
+#include <vector>
 
 namespace deskflow {
 
@@ -88,6 +90,108 @@ private:
 
   int64_t m_lastStallAtSec = 0;
   int64_t m_lastStallMs = 0;
+};
+
+//! One second of the chart: the worst delay seen in that second, or -1 when there is no data.
+struct LinkLatencyBin
+{
+  int64_t delayMs = -1;
+  LinkLatencyLevel level = LinkLatencyLevel::Ok;
+};
+
+//! The last kSeconds seconds of delay, for the tray chart. Pure, no clock of its own.
+//! One sample is kept per second; gaps shorter than kHoldMs are bridged so the core's
+//! "unchanged value every 2 s" reports still draw as a continuous bar.
+class LinkLatencyHistory
+{
+public:
+  static constexpr int kSeconds = 120;
+  static constexpr int64_t kHoldMs = 2500; // the core repeats an unchanged value every 2 s
+
+  void add(int64_t nowMs, int64_t delayMs, LinkLatencyLevel level)
+  {
+    // A clock jump or an out-of-order sample invalidates the timeline.
+    if (m_hasLast && nowMs < m_lastMs) {
+      clear();
+    }
+    m_lastMs = nowMs;
+    m_hasLast = true;
+
+    const int64_t second = nowMs / 1000;
+    if (!m_entries.empty() && m_entries.back().second == second) {
+      // Same second: keep the worst delay, and the level that came with it; the time is the
+      // newest sample's, so the gap to the next second is measured from the latest report.
+      m_entries.back().timeMs = nowMs;
+      if (delayMs > m_entries.back().delayMs) {
+        m_entries.back().delayMs = delayMs;
+        m_entries.back().level = level;
+      }
+    } else {
+      m_entries.push_back(Entry{second, nowMs, delayMs, level});
+    }
+
+    // Bounded memory: one entry per second, and only what the window can reach.
+    // One extra second before the window is needed to fill its first bin.
+    const int64_t oldest = second - kSeconds;
+    while (!m_entries.empty() && m_entries.front().second < oldest) {
+      m_entries.pop_front();
+    }
+  }
+
+  void clear()
+  {
+    m_entries.clear();
+    m_hasLast = false;
+    m_lastMs = 0;
+  }
+
+  //! kSeconds bins, oldest first; the last one is the second that contains nowMs.
+  std::vector<LinkLatencyBin> bins(int64_t nowMs) const
+  {
+    std::vector<LinkLatencyBin> out(kSeconds);
+    const int64_t nowSecond = nowMs / 1000;
+    const int64_t firstSecond = nowSecond - kSeconds + 1;
+
+    size_t next = 0;
+    for (int i = 0; i < kSeconds; ++i) {
+      const int64_t second = firstSecond + i;
+      while (next < m_entries.size() && m_entries[next].second < second) {
+        ++next;
+      }
+      if (next < m_entries.size() && m_entries[next].second == second) {
+        out[i].delayMs = m_entries[next].delayMs;
+        out[i].level = m_entries[next].level;
+        continue;
+      }
+
+      // No sample in this second: bridge it only when the surrounding samples
+      // are close enough (or, for the tail, when nowMs is close to the last one).
+      if (next == 0) {
+        continue; // before the first sample
+      }
+      const Entry &prev = m_entries[next - 1];
+      const bool hasNext = next < m_entries.size();
+      const int64_t gap = hasNext ? m_entries[next].timeMs - prev.timeMs : second * 1000 - prev.timeMs;
+      if (gap <= kHoldMs) {
+        out[i].delayMs = prev.delayMs;
+        out[i].level = prev.level;
+      }
+    }
+    return out;
+  }
+
+private:
+  struct Entry
+  {
+    int64_t second;
+    int64_t timeMs;
+    int64_t delayMs;
+    LinkLatencyLevel level;
+  };
+
+  std::deque<Entry> m_entries;
+  bool m_hasLast = false;
+  int64_t m_lastMs = 0;
 };
 
 //! Parsed form of the DESKFLOW_LINK state line.

@@ -17,15 +17,20 @@
 
 #include "VersionChecker.h"
 #include "config/ServerConfig.h"
+#include "deskflow/LinkLatency.h"
 #include "gui/core/CoreProcess.h"
 #include "gui/core/NetworkMonitor.h"
 #include "net/Fingerprint.h"
 
 #ifdef Q_OS_MACOS
+#include "gui/LinkLatencyCard.h"
 #include "gui/OSXHelpers.h"
 
 #include <QHash>
+#include <QTimer>
 #endif
+
+#include <memory>
 
 class QAction;
 class QMenu;
@@ -40,6 +45,10 @@ class QTabBar;
 
 namespace Ui {
 class MainWindow;
+}
+
+namespace deskflow::gui {
+class TrayIcon;
 }
 
 namespace deskflow::gui::clipboard {
@@ -141,7 +150,7 @@ private:
   void handleLogLine(const QString &line);
   //! fork: update the link latency lines at the top of the tray menu from a core sample
   void handleLinkStatus(const ::deskflow::LinkStatusLine &status);
-  //! fork: show the worst client's latency in the tray menu, or hide the lines when no server runs
+  //! fork: show the worst client's latency in the tray menu, or hide the card when no server runs
   void refreshLinkStatusActions();
   void updateFingerprintButton();
   void updateComputerName();
@@ -205,7 +214,7 @@ private:
   QSize m_expandedSize = QSize();
   QStringList m_checkedClients;
   QStringList m_checkedServers;
-  QSystemTrayIcon *m_trayIcon = nullptr;
+  deskflow::gui::TrayIcon *m_trayIcon = nullptr;
   QLocalServer *m_guiDupeChecker = nullptr;
   deskflow::gui::clipboard::HistoryModel *m_clipHistory = nullptr;
   deskflow::gui::clipboard::ClipboardPopup *m_clipPopup = nullptr;
@@ -248,12 +257,16 @@ private:
   QString m_serverStartSuggestedIP;
   QUrl m_helpPath;
 
-  // fork: link latency to the clients, the first lines of the tray menu (only while a server runs;
-  // only the macOS server core measures it today)
+  // fork: link latency at the top of the tray menu (only while a server runs;
+  // only the macOS server core measures it today). On macOS the first action is
+  // a placeholder whose NSMenuItem holds the custom card view.
   QAction *m_actionLinkLatency = nullptr;
-  QAction *m_actionLinkDetail = nullptr;
-  QAction *m_actionLinkStall = nullptr;
   QAction *m_actionLinkSeparator = nullptr;
   bool m_linkStatusServerRunning = false;
   QHash<QString, ::deskflow::LinkStatusLine> m_linkStatusByClient;
+  ::deskflow::LinkLatencyHistory m_linkHistory;
+#ifdef Q_OS_MACOS
+  std::unique_ptr<deskflow::gui::LinkLatencyCard> m_linkCard;
+  QTimer *m_linkChartTimer = nullptr;
+#endif
 };

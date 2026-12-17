@@ -25,3 +25,13 @@ create_test(
   SOURCE MainWindowSectionsTests.cpp
   WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/src/lib/gui"
 )
+
+if(UNIX AND NOT APPLE)
+  create_test(
+    NAME DBusMenuExporterTests
+    DEPENDS gui
+    SOURCE DBusMenuExporterTests.cpp
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/src/lib/gui"
+    LIBS Qt6::DBus
+  )
+endif()

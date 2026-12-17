@@ -14,6 +14,8 @@ if(APPLE)
     clipboard/PasteTargetMac.mm
     clipboard/PopupWindow.h
     clipboard/PopupWindowMac.mm
+    LinkLatencyCard.h
+    LinkLatencyCard.mm
   )
 else()
   set (platform_sources
@@ -42,6 +44,8 @@ add_library(${target} STATIC
   StyleUtils.h
   TlsUtility.cpp
   TlsUtility.h
+  TrayIcon.cpp
+  TrayIcon.h
   VersionChecker.cpp
   VersionChecker.h
   clipboard/ClipboardPopup.cpp
@@ -145,6 +149,16 @@ target_link_libraries(${target}
     Qt6::Widgets
     Qt6::Sql
 )
+
+if(UNIX AND NOT APPLE)
+  target_sources(${target} PRIVATE
+    SniTrayIcon.h
+    SniTrayIcon.cpp
+    DBusMenuExporter.h
+    DBusMenuExporter.cpp
+  )
+  target_link_libraries(${target} PRIVATE Qt6::DBus)
+endif()
 
 if(APPLE)
   # fork: the clipboard history popup's panel (PopupWindowMac.mm)

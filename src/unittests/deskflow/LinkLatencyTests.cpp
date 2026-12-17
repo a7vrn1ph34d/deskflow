@@ -17,6 +17,7 @@ using deskflow::LinkStatusLine;
 
 // Samples are {timeMs, rttcur, srtt, unacked, retrans, rxPackets}.
 
+
 void LinkLatencyTests::backlog_onlyWhileNothingComesBack()
 {
   LinkLatency latency;
@@ -159,6 +160,115 @@ void LinkLatencyTests::statusLine_rejectsOtherLines()
 {
   QVERIFY(!deskflow::parseLinkStatusLine("OSX Notification: hello|world").has_value());
   QVERIFY(!deskflow::parseLinkStatusLine("DESKFLOW_LINK name=test delay=bogus").has_value());
+}
+
+using deskflow::LinkLatencyHistory;
+
+//! Index of the bin holding sampleMs, given the window that ends at nowMs.
+static int binIndex(int64_t nowMs, int64_t sampleMs)
+{
+  return static_cast<int>(sampleMs / 1000 - (nowMs / 1000 - LinkLatencyHistory::kSeconds + 1));
+}
+
+// fork: the 2-minute chart history of the tray card.
+
+void LinkLatencyTests::history_sameSecondTakesMax()
+{
+  const int64_t now = 200000;
+  LinkLatencyHistory history;
+  history.add(199000, 7, LinkLatencyLevel::Ok);
+  history.add(199500, 42, LinkLatencyLevel::Slow);
+  history.add(199900, 10, LinkLatencyLevel::Ok);
+
+  const auto bins = history.bins(now);
+  const auto &bin = bins[binIndex(now, 199000)];
+  QCOMPARE(bin.delayMs, 42);
+  QCOMPARE(static_cast<int>(bin.level), static_cast<int>(LinkLatencyLevel::Slow));
+}
+
+void LinkLatencyTests::history_twoSecondRepeatsConnect()
+{
+  const int64_t now = 195000;
+  LinkLatencyHistory history;
+  history.add(190000, 7, LinkLatencyLevel::Ok);
+  history.add(192000, 7, LinkLatencyLevel::Ok);
+  history.add(194000, 7, LinkLatencyLevel::Ok);
+
+  const auto bins = history.bins(now);
+  for (int64_t second = 190; second <= 194; ++second) {
+    QCOMPARE(bins[binIndex(now, second * 1000)].delayMs, 7); // the 2 s repeats bridge the empty seconds
+  }
+  QCOMPARE(bins[binIndex(now, 195000)].delayMs, 7); // one second after the last sample
+}
+
+void LinkLatencyTests::history_fiveSecondGapIsEmpty()
+{
+  const int64_t now = 196000;
+  LinkLatencyHistory history;
+  history.add(190000, 7, LinkLatencyLevel::Ok);
+  history.add(195000, 9, LinkLatencyLevel::Ok);
+
+  const auto bins = history.bins(now);
+  QCOMPARE(bins[binIndex(now, 190000)].delayMs, 7);
+  for (int64_t second = 191; second <= 194; ++second) {
+    QCOMPARE(bins[binIndex(now, second * 1000)].delayMs, -1); // a 5 s gap is too long to bridge
+  }
+  QCOMPARE(bins[binIndex(now, 195000)].delayMs, 9);
+  QCOMPARE(bins[binIndex(now, 196000)].delayMs, 9);
+}
+
+void LinkLatencyTests::history_oldSamplesFallOutOfWindow()
+{
+  const int64_t now = 300000;
+  LinkLatencyHistory history;
+  history.add(100000, 5, LinkLatencyLevel::Ok); // 200 s old
+  history.add(299000, 8, LinkLatencyLevel::Ok);
+
+  const auto bins = history.bins(now);
+  QCOMPARE(static_cast<int>(bins.size()), LinkLatencyHistory::kSeconds);
+  for (int64_t second = 181; second <= 298; ++second) {
+    QCOMPARE(bins[binIndex(now, second * 1000)].delayMs, -1); // the old sample does not leak in
+  }
+  QCOMPARE(bins[binIndex(now, 299000)].delayMs, 8);
+  QCOMPARE(bins[binIndex(now, 300000)].delayMs, 8);
+}
+
+void LinkLatencyTests::history_tailGoesEmptyAfterThreeSeconds()
+{
+  const int64_t now = 203000;
+  LinkLatencyHistory history;
+  history.add(200000, 7, LinkLatencyLevel::Ok);
+
+  const auto bins = history.bins(now);
+  QCOMPARE(bins[binIndex(now, 200000)].delayMs, 7);
+  QCOMPARE(bins[binIndex(now, 201000)].delayMs, 7);
+  QCOMPARE(bins[binIndex(now, 202000)].delayMs, 7);
+  QCOMPARE(bins[binIndex(now, 203000)].delayMs, -1); // 3 s without a sample: the tail is empty
+}
+
+void LinkLatencyTests::history_timeReversalClears()
+{
+  const int64_t now = 200000;
+  LinkLatencyHistory history;
+  history.add(200000, 7, LinkLatencyLevel::Ok);
+  history.add(190000, 99, LinkLatencyLevel::Stall); // time went backwards
+
+  const auto bins = history.bins(now);
+  QCOMPARE(bins[binIndex(now, 200000)].delayMs, -1); // the earlier sample is gone
+  QCOMPARE(bins[binIndex(now, 190000)].delayMs, 99);
+  QCOMPARE(static_cast<int>(bins[binIndex(now, 190000)].level), static_cast<int>(LinkLatencyLevel::Stall));
+}
+
+void LinkLatencyTests::history_clearEmptiesChart()
+{
+  LinkLatencyHistory history;
+  history.add(200000, 7, LinkLatencyLevel::Ok);
+  history.clear();
+
+  const auto bins = history.bins(200000);
+  for (const auto &bin : bins) {
+    QCOMPARE(bin.delayMs, -1);
+  }
 }
 
 QTEST_MAIN(LinkLatencyTests)
